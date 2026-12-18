@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:cache",
+  "input": {
+    "type": "ecoscape:continent_map",
+    "detail": {
+      "type": "minecraft:noise",
+      "noise": "ecoscape:continent_detail",
+      "xz_scale": 1.0,
+      "y_scale": 0.0
+    }
+  }
+}

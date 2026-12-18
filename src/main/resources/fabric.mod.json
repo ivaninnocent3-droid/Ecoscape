@@ -1,0 +1,42 @@
+{
+	"schemaVersion": 1,
+	"id": "ecoscape",
+	"version": "${version}",
+	"name": "Ecoscape",
+	"description": "Terrain and world generation: continents, coasts, rivers and climate, as the landscape for Ecohaven and Ecology.",
+	"authors": [
+		"InnSpectre"
+	],
+	"contact": {
+		"homepage": "https://github.com/ivaninnocent3-droid/Ecoscape",
+		"sources": "https://github.com/ivaninnocent3-droid/Ecoscape"
+	},
+	"license": "CC0-1.0",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"com.innspectre.ecoscape.Ecoscape"
+		],
+		"client": [
+			"com.innspectre.ecoscape.client.EcoscapeClient"
+		],
+		"fabric-datagen": [
+			"com.innspectre.ecoscape.client.EcoscapeDataGenerator"
+		]
+	},
+	"mixins": [
+		"ecoscape.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	},
+	"suggests": {
+		"exotic_worlds": ">=1.5.5"
+	},
+	"breaks": {
+		"exotic_worlds": "<1.5.5"
+	}
+}
