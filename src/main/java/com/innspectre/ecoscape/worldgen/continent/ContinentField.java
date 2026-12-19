@@ -300,9 +300,37 @@ public final class ContinentField {
 		return finite ? sites.length : -1;
 	}
 
+	public long seed() {
+		return seed;
+	}
+
+	public Settings settings() {
+		return settings;
+	}
+
+	public WorldPeriod period() {
+		return period;
+	}
+
+	/** Landness and mountain-range strength at {@code (x, z)} from one evaluation: {@code out[0]}, {@code out[1]}. */
+	public void sample(int x, int z, double[] out) {
+		Eval eval = new Eval(true);
+		double px = period.loopsX() ? Math.floorMod(x, period.x()) : x;
+		double pz = period.loopsZ() ? Math.floorMod(z, period.z()) : z;
+		double t = continent(x, z, eval);
+		if (settings.islandChance() > 0.0) {
+			t = Math.max(t, islands(px, pz, x, z));
+		}
+		out[0] = withSpawnBump(t, x, z);
+		out[1] = eval.mountains;
+	}
+
 	/** Landness at block column {@code (x, z)}: positive on land, negative at sea. */
 	public double landness(int x, int z) {
-		double t = landnessWithoutSpawn(x, z);
+		return withSpawnBump(landnessWithoutSpawn(x, z), x, z);
+	}
+
+	private double withSpawnBump(double t, int x, int z) {
 		if (spawnBump > 0.0) {
 			double dx = wrappedDistance(x, period.x());
 			double dz = wrappedDistance(z, period.z());
@@ -330,10 +358,17 @@ public final class ContinentField {
 	private static final class Eval {
 		/** Clamp landness at {@link #OPEN_OCEAN} (off when ranking spots by how deep they are). */
 		final boolean clampOcean;
+		/** Cut bays in (off for the probes that check a bay leads to the sea). */
+		final boolean bays;
 		double mountains;
 
 		Eval(boolean clampOcean) {
+			this(clampOcean, true);
+		}
+
+		Eval(boolean clampOcean, boolean bays) {
 			this.clampOcean = clampOcean;
+			this.bays = bays;
 		}
 	}
 
@@ -348,6 +383,30 @@ public final class ContinentField {
 	}
 
 	// ---- Continents ----
+
+	/** How far downhill {@link #seaward} looks for the sea, and the step used to find which way is downhill. */
+	private static final double BAY_LOOKAHEAD = 250.0;
+	private static final int BAY_SLOPE_STEP = 16;
+
+	/**
+	 * 1 if the land at {@code (x, z)} falls away to the sea within {@link #BAY_LOOKAHEAD} blocks, fading to 0 if the
+	 * point that far downhill is still well inland. Keeps bays joined to the sea: a dip in the land far from the
+	 * coast falls away to its own bottom, not to the sea, so it doesn't become a lake.
+	 */
+	private double seaward(int x, int z) {
+		Eval probe = new Eval(true, false);
+		double t0 = continent(x, z, probe);
+		double gx = continent(x + BAY_SLOPE_STEP, z, probe) - t0;
+		double gz = continent(x, z + BAY_SLOPE_STEP, probe) - t0;
+		double g = Math.hypot(gx, gz);
+		if (g < 1.0E-9) {
+			return 0.0;
+		}
+		int px = (int) Math.round(x - BAY_LOOKAHEAD * gx / g);
+		int pz = (int) Math.round(z - BAY_LOOKAHEAD * gz / g);
+		double ahead = continent(px, pz, probe);
+		return 1.0 - smoothstep((ahead - 0.1) / 0.5);
+	}
 
 	/** Nearest and second-nearest continent, as offsets from the point (nearest copy). */
 	private static final class Nearest {
@@ -445,6 +504,13 @@ public final class ContinentField {
 			t = Math.max(t, (lobeRadius - Math.sqrt(lx * lx + lz * lz)) / scale);
 		}
 		t += SHAPE * fbm(warp, x, z);
+		// Bays and coves cut into the coast, only where the land falls away to the sea.
+		if (eval.bays && coast.bayMayCut(t)) {
+			double b = coast.bay(x, z);
+			if (b > 0.0) {
+				t = coast.withBays(t, b * seaward(x, z));
+			}
+		}
 		if (t > 0.0) {
 			t += RELIEF * fbm(relief, x, z) * Math.min(1.0, t / 1.5);
 		}

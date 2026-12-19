@@ -2,6 +2,7 @@ package com.innspectre.ecoscape.worldgen.coast;
 
 import com.innspectre.ecoscape.Ecoscape;
 import com.innspectre.ecoscape.worldgen.continent.ContinentField;
+import com.innspectre.ecoscape.worldgen.continent.ContinentalnessProfile;
 import com.innspectre.ecoscape.worldgen.density.ContinentMapFunction;
 import com.mojang.serialization.MapCodec;
 
@@ -16,6 +17,8 @@ import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 
@@ -31,7 +34,7 @@ public final class RockDetailFeature implements Feature {
 	public static final ResourceKey<PlacedFeature> PLACED_FEATURE_KEY = ResourceKey.create(Registries.PLACED_FEATURE,
 			Ecoscape.id("rock_detail"));
 
-	private record Cached(RandomState state, ContinentField field) {
+	private record Cached(RandomState state, ContinentField field, DensitySampler continents) {
 	}
 
 	private static volatile Cached cached;
@@ -47,30 +50,36 @@ public final class RockDetailFeature implements Feature {
 
 	@Override
 	public boolean place(WorldGenLevel level, ChunkGenerator chunkGenerator, RandomSource random, BlockPos origin) {
-		ContinentField field = field(level, chunkGenerator);
-		if (field == null) {
+		Cached world = world(level, chunkGenerator);
+		if (world == null || world.field() == null) {
 			return false;
 		}
+		DensitySampler continents = world.continents();
 		int minX = origin.getX() & ~15;
 		int minZ = origin.getZ() & ~15;
 		int seaLevel = chunkGenerator.getSeaLevel();
 		Heightmap.Types heightmap = Heightmap.Types.OCEAN_FLOOR_WG;
-		return RockDetail.decorate(level, minX, minZ, minX + 15, minZ + 15, seaLevel, heightmap,
-				RockDetail.worldSource(level, field.coast(), heightmap, seaLevel), random);
+		// With a relief map the coasts aren't planned by CoastPlan (yet): only the inland rock detail runs.
+		RockDetail.ColumnSource source = ContinentMapFunction.reliefOf(continents) != null
+				? (x, z) -> CoastPlan.NONE
+				: RockDetail.worldSource(world.field().coast(), (x, z) -> ContinentalnessProfile.landness(
+						continents.sampleValue(SamplerContext.EMPTY_UNCACHED, x, 0, z)), seaLevel);
+		return RockDetail.decorate(level, minX, minZ, minX + 15, minZ + 15, seaLevel, heightmap, source, random);
 	}
 
-	/** The world's continent field, or {@code null} if this isn't an Ecoscape world. */
-	private static ContinentField field(WorldGenLevel level, ChunkGenerator chunkGenerator) {
+	/** The world's continent field and map sampler ({@code null} field: not an Ecoscape world). */
+	private static Cached world(WorldGenLevel level, ChunkGenerator chunkGenerator) {
 		if (!(chunkGenerator instanceof NoiseBasedChunkGenerator generator)) {
 			return null;
 		}
 		RandomState state = level.getLevel().getChunkSource().randomState();
 		Cached current = cached;
 		if (current == null || current.state() != state) {
-			current = new Cached(state, ContinentMapFunction.fieldOf(
-					state.getSampler(generator.generatorSettings().value().noiseRouter().continents())));
+			DensitySampler continents = state.getSampler(generator.generatorSettings().value().noiseRouter()
+					.continents());
+			current = new Cached(state, ContinentMapFunction.fieldOf(continents), continents);
 			cached = current;
 		}
-		return current.field();
+		return current;
 	}
 }

@@ -15,9 +15,29 @@ import com.innspectre.ecoscape.worldgen.period.WorldPeriod;
  * are read from {@link CliffStyles#current()} at each call, so {@code /reload} affects new chunks at once.
  */
 public final class CoastField {
-	/** Share of the coast that is cliffs is set by this threshold on the cliff noise (about 45% cliffs). */
-	private static final double CLIFF_THRESHOLD = 0.03;
-	private static final double CLIFF_TRANSITION = 0.18;
+	/** {@link #cliffness} at or above this is cliff coast, below it beach. */
+	public static final double CLIFF = 0.5;
+	/** Threshold on the cliff signal: sets the cliff share of the coastline (about 40%, measured along coasts). */
+	private static final double CLIFF_THRESHOLD = -0.01;
+	/** Cliffness rises from {@link #CLIFF} to 1 over half this much of the cliff signal. */
+	private static final double CLIFF_TRANSITION = 0.3;
+	/** How strongly bays push the coast towards beach (and headlands, by contrast, towards cliff). */
+	private static final double BAY_CLIFF = 0.45;
+	/** Bay noise above this starts a bay; full bay this much above it. */
+	private static final double BAY_THRESHOLD = 0.08;
+	private static final double BAY_RAMP = 0.25;
+	/**
+	 * Landness a full bay takes away at the coast. Near coasts landness rises about 0.005 per block (median; 0.0025
+	 * to 0.018 between the 10th and 90th percentiles), so a full bay reaches roughly 100–600 blocks inland.
+	 */
+	private static final double BAY_DEPTH = 2.5;
+	/** Bays cut fully up to this landness, then fade out by {@link #BAY_FADE} further inland. */
+	private static final double BAY_FULL = 0.6;
+	private static final double BAY_FADE = 1.2;
+	/** Water inside a bay is no deeper than this landness (a shallow basin, not a hole). */
+	private static final double BAY_FLOOR = -0.15;
+	private static final double BEACH_MIN_WIDTH = 10.0;
+	private static final double BEACH_WIDTH_SPAN = 14.0;
 	private static final double STYLE_CELL = 1000.0;
 	/** Two styles blend over this many blocks either side of the border between their cells. */
 	private static final double STYLE_BLEND = 80.0;
@@ -29,8 +49,8 @@ public final class CoastField {
 	private static final int ROUGH_STEP = 6;
 	private static final int COLUMN_CELL = 4;
 	private static final double CAVE_DEPTH = 10.0;
-	/** Cliff tops stay level for this far inland (plus 1.5 × height), then come down to the land over 3 × height. */
-	private static final double PLATEAU = 16.0;
+	/** Cliff tops stay level for this far inland (plus the height), then come down to the land over 2.5 × height. */
+	private static final double PLATEAU = 12.0;
 
 	private final long seed;
 	private final WorldPeriod period;
@@ -43,6 +63,8 @@ public final class CoastField {
 	private final PeriodicGradientNoise foldNoise;
 	private final PeriodicGradientNoise ledgeNoise;
 	private final PeriodicGradientNoise styleJitter;
+	private final PeriodicGradientNoise[] bayNoise;
+	private final PeriodicGradientNoise beachWidthNoise;
 	private final int styleCellsX;
 	private final int styleCellsZ;
 	private final double styleCellX;
@@ -64,6 +86,10 @@ public final class CoastField {
 		this.foldNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 8), 300.0, period);
 		this.ledgeNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 9), 60.0, period);
 		this.styleJitter = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 10), 90.0, period);
+		this.bayNoise = new PeriodicGradientNoise[] {
+				new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 11), 520.0, period),
+				new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 12), 220.0, period)};
+		this.beachWidthNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 13), 300.0, period);
 		this.styleCellsX = period.cellsX(STYLE_CELL);
 		this.styleCellsZ = period.cellsZ(STYLE_CELL);
 		this.styleCellX = styleCellsX == 0 ? STYLE_CELL : (double) period.x() / styleCellsX;
@@ -72,10 +98,46 @@ public final class CoastField {
 		this.columnCellsZ = period.loopsZ() ? period.z() / COLUMN_CELL : 0;
 	}
 
-	/** 0 … 1: how much the coast at {@code (x, z)} is cliff (1) rather than beach (0). */
+	/**
+	 * 0 … 1: how much the coast at {@code (x, z)} is cliff. Below {@link #CLIFF} the coast is beach; from there up the
+	 * cliff grows to its full height. Regional noise, lowered inside bays, so bays end in beaches and the headlands
+	 * between them tend to be cliffs.
+	 */
 	public double cliffness(int x, int z) {
 		double n = (cliffNoise[0].sample(x, z) + 0.5 * cliffNoise[1].sample(x, z)) / 1.5;
+		n -= BAY_CLIFF * bay(x, z);
 		return smoothstep((n - CLIFF_THRESHOLD) / CLIFF_TRANSITION + 0.5);
+	}
+
+	/** 0 … 1: how much {@code (x, z)} lies in a bay (patches about 200–400 blocks across). */
+	public double bay(int x, int z) {
+		double n = (bayNoise[0].sample(x, z) + 0.5 * bayNoise[1].sample(x, z)) / 1.5;
+		return smoothstep((n - BAY_THRESHOLD) / BAY_RAMP);
+	}
+
+	/** Whether bays can change landness {@code t} at all (cheap test before {@link #bay} and the sea check). */
+	public boolean bayMayCut(double t) {
+		return t >= BAY_FLOOR && t <= BAY_FULL + BAY_FADE;
+	}
+
+	/**
+	 * Landness {@code t} with a bay of strength {@code b} (0 … 1: {@link #bay}, times whether the land leads to the
+	 * sea) cut in. The cut is full near the coast and fades out inland; at sea it never takes the water below
+	 * {@link #BAY_FLOOR}, and water already deeper is left alone. Monotone in {@code t}, so bays don't leave offshore
+	 * ridges or holes.
+	 */
+	public double withBays(double t, double b) {
+		if (b <= 0.0 || !bayMayCut(t)) {
+			return t;
+		}
+		double cut = BAY_DEPTH * b * (1.0 - smoothstep((t - BAY_FULL) / BAY_FADE));
+		return Math.max(t - cut, BAY_FLOOR);
+	}
+
+	/** Beach width at {@code (x, z)}: from the waterline to the back of the beach, blocks (10–24). */
+	public double beachWidth(int x, int z) {
+		double n = Math.clamp(beachWidthNoise.sample(x, z) * 1.6, -1.0, 1.0);
+		return BEACH_MIN_WIDTH + BEACH_WIDTH_SPAN * (0.5 + 0.5 * n);
 	}
 
 	/** The two nearest style cells' styles and the second one's weight (0 … 0.5). */
@@ -216,16 +278,16 @@ public final class CoastField {
 			double drop = switch (style.top()) {
 				case SHARP -> 0.0;
 				case ROUNDED -> 3.0 * (1.0 - smoothstep(behindEdge / 5.0));
-				case CRUMBLING -> 0.45 * height * (1.0 - smoothstep(behindEdge / (1.2 * height)));
+				case CRUMBLING -> 0.3 * height * (1.0 - smoothstep(behindEdge / height));
 			};
-			double plateau = 1.5 * height + PLATEAU;
-			double taper = (topLevel - seaLevel - 1.0) * smoothstep((d - plateau) / (3.0 * height));
+			double plateau = height + PLATEAU;
+			double taper = (topLevel - seaLevel - 1.0) * smoothstep((d - plateau) / (2.5 * height));
 			return topLevel - drop - taper;
 		}
 
 		/** How far inland the cliff reaches before it is back at the land's level. */
 		public double reach() {
-			return 4.5 * height + PLATEAU;
+			return 3.5 * height + PLATEAU;
 		}
 
 		private double ledges(double h) {

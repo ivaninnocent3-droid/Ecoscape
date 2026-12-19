@@ -20,7 +20,7 @@ Last updated: 2026-12-18.
 | World type vs replacing the overworld | A selectable world type (finite via Exotic Worlds' World Shape screen; a finite preset for servers) | Normal worlds can't break while Ecoscape is being built, and it's easy to compare against vanilla. |
 | Finite world | Supported from the start, finite world type only | Retrofitting wrapping later would mean rewriting the continent map. |
 | How to wrap | Optional dependency on Exotic Worlds | It already does the runtime side: entities crossing the edge, client packets, distances, maps, Distant Horizons. Writing that ourselves would be most of a mod in itself. |
-| Finite world shape and size | Torus only, 512 chunks (8192 blocks) by default | Room for several continents. Cylinders aren't designed for (see below). |
+| Finite world shape and size | Torus only, 1024 chunks (16384 blocks) by default (was 512 until 2026-12-19) | Room for several continents; at 17.5 m/block (real-data terrain) continents need this much room to look real (prototype). | Cylinders aren't designed for (see below). |
 | Climate | Torus: bands by latitude. Infinite: large climate regions spread sensibly, no repeating bands | A finite world can be a "planet"; an infinite one shouldn't repeat equators every N blocks. |
 | Terrain engine | Vanilla `minecraft:noise` chunk generator, Ecoscape density functions in its noise router | Keeps vanilla caves, aquifers, surface rules and structures, and works with Exotic Worlds, Ecohaven and other mods. |
 
@@ -76,9 +76,9 @@ Only the public API is used. If Exotic Worlds ever stops calling the moment ther
 | Preset | Listed on the create-world screen | Overworld | Nether | End |
 |---|---|---|---|---|
 | `ecoscape:ecoscape` | yes | Ecoscape terrain | vanilla | vanilla |
-| `ecoscape:ecoscape_finite` | no, servers only | Ecoscape terrain, torus 512 chunks (8192 blocks) | torus 64 chunks (1:8) | torus 688 chunks |
+| `ecoscape:ecoscape_finite` | no, servers only | Ecoscape terrain, torus 1024 chunks (16384 blocks) | torus 128 chunks (1:8) | torus 688 chunks |
 
-**Singleplayer:** pick **Ecoscape**, then on Exotic Worlds' **World Shape** screen pick **Toroidal**, size **Huge** (512 chunks), with **Compact biomes** off (Ecoscape owns climate). Exotic Worlds' create-world screen strips any shape a world type carries (`ShapedDimensions.stripShapes` in `WorldShapes.applyAtCreation`) and applies the World Shape selection, which defaults to infinite. So a finite preset listed on that screen would silently create an infinite world. That's why `ecoscape_finite` isn't listed.
+**Singleplayer:** pick **Ecoscape**, then on Exotic Worlds' **World Shape** screen pick **Toroidal**, size **1024 chunks** typed into the size field (the Huge preset is only 512; the field accepts 16 to 3 749 998), with **Compact biomes** off (Ecoscape owns climate). Exotic Worlds' create-world screen strips any shape a world type carries (`ShapedDimensions.stripShapes` in `WorldShapes.applyAtCreation`) and applies the World Shape selection, which defaults to infinite. So a finite preset listed on that screen would silently create an infinite world. That's why `ecoscape_finite` isn't listed.
 
 **Dedicated server:** `level-type=ecoscape\:ecoscape_finite` in `server.properties` before the first start. On servers Exotic Worlds keeps the preset's shape (`keepChosenShape`). The preset copies Exotic Worlds' "huge" sizes, sets `climate_compression: false` and `guaranteed_land: false` (the continent map guarantees land itself), and is only loaded when Exotic Worlds is installed (`fabric:load_conditions`, `fabric:all_mods_loaded: exotic_worlds`).
 
@@ -163,17 +163,31 @@ Tests (`ContinentFieldTest`, 13):
 - one guaranteed mushroom island per finite world (laps 4096, 8192 and 16384, 12 seeds), in deep ocean, with full influence at its centre;
 - a mushroom island in every infinite region checked.
 
-### Coast cliffs (built 2026-12-19, not tested in-game)
+### Coasts: bays, beaches and cliffs (built 2026-12-19, not tested in-game)
 
 The user rejected built structures. Cliffs are made from **cliff styles**: recipes written as numbers in JSON, plus a block-detail pass that adds slabs, stairs, lips and rubble.
 
-**Where cliffs go.** `worldgen/coast/CoastField.cliffness(x,z)` is a noise at 1200/500 blocks, which makes cliffs on about 45% of coasts; the rest stay gentle or beach. `styles(x,z)` picks a style per jittered 1000-block cell from the weighted styles and blends neighbouring cells over 80 blocks. `CoastField` belongs to `ContinentField` (`coast()`), so it is periodic.
+**Every coast is beach or cliff** (user, 2026-12-19: grass never meets the sea; estuaries come with rivers). `worldgen/coast/CoastPlan` decides per column, and both the terrain and the block pass use it.
+- `CoastField.cliffness(x,z)`: a noise at 1200/500 blocks minus 0.45 × the bay strength. At or above `CLIFF` (0.5) the coast is cliff, below it beach. Measured along the coastlines of 3 seeds: about 39% cliff (target 40%, user agreed 60/40).
+- **Bays** (`CoastField.bay` / `withBays`, applied in `ContinentField.continentLandness` after the shape noise):
+  - bay noise at 520/220 blocks, threshold 0.08;
+  - up to 2.5 landness cut near the coast, fading out by landness 1.8; landness near coasts rises about 0.005 per block (median), so bays reach roughly 100–600 blocks in;
+  - water inside a bay is held at landness -0.15 (shallow) and never deepened beyond that, so the cut stays monotone;
+  - `ContinentField.seaward` looks 250 blocks downhill and only cuts where the sea lies that way, so dips inland don't become lakes. A few lagoons behind narrow land remain, which is realistic.
+  - Because bays lower cliffness, bays end in beaches and the headlands between them tend to be cliffs.
+  - Previews of seed 7 show coves, inlets and bays of 100–400 blocks.
+- **Beaches** (`CoastPlan`): the profile runs from 40 blocks out (sea floor 0.14 down per block, handing back to the natural floor over the last 15) to the back of the beach (`beachWidth` 10–24 blocks, rising to sea+3.5). Behind it, higher ground is cut back to a 0.6 slope that steepens further in, so hills meet the beach rather than the sea. Low ground just behind is raised to the beach over 10 blocks. Rock is filled only 8 blocks under the profile.
+- **Sand** (`RockDetail.sand`): beach columns out to 40 blocks at sea and up to 12 behind the beach, top ≤ sea+4: 4 sand over 2 sandstone, replacing soil, gravel, clay and plain rock.
+- **Biomes are not changed.** Vanilla's beach biome needs coast-band continentalness and depends on the weirdness slice too, so it can't be forced from here; the sand pass makes the blocks right. A beach-biome option (e.g. via Biolith) is for later.
+- Mushroom islands are not shaped: their continentalness is below the profile.
+
+**Cliff styles.** `styles(x,z)` picks a style per jittered 1000-block cell from the weighted styles and blends neighbouring cells over 80 blocks. `CoastField` belongs to `ContinentField` (`coast()`), so it is periodic.
 
 **Shape** (`density/CoastCliffFunction`, `ecoscape:coast_cliffs`, which wraps `overworld/base_density` as `final_density`):
-- It runs only on columns near the coast (landness -0.6…1.0, cliffness ≥ 0.02) and skips mushroom islands.
+- It runs only on columns near the coast (landness -0.6…1.0).
 - Distance to the coastline is estimated from the continentalness gradient (probes at +4 x and +4 z).
-- Seaward of the face it carves open down to about sea−4. Landward it fills rock up to the cliff top, which falls back to the normal terrain over `4.5·height + 16` blocks.
-- Strength fades with cliffness and close to the coastline.
+- Seaward of the face it carves open from about sea−4 all the way up, so high ground can't hang over the sea. Landward it fills rock up to the cliff top, which stays level for `height + 12` blocks, then falls back to the normal terrain over `2.5·height`.
+- Height: at least 3 blocks above sea, rising from 35% to 100% of the style's height as cliffness goes from 0.5 to 0.85.
 - There is a per-column plan cache (thread-local, 1024 slots).
 
 **Face** (`CoastField.Column`):
@@ -208,8 +222,8 @@ The layers start 8 blocks below sea level and repeat.
   - packed mud → mud brick;
   - dripstone → tuff.
 
-**Built-in styles** (`CliffStyles.DEFAULTS`):
-- `ecoscape:chalk`: sedimentary; calcite/diorite; rounded top.
+**Built-in styles** (`CliffStyles.DEFAULTS`; retuned 2026-12-19 for the user's "taller, sharper, steeper": heights 20–45, steepness 0.88–1.0, all sharp tops except mudstone; JSON defaults min 20, max 45, steepness 0.95):
+- `ecoscape:chalk`: sedimentary; calcite/diorite; 28–45 high.
 - `ecoscape:layered_sandstone`: sedimentary.
 - `ecoscape:banded_mudstone`: sedimentary; tuff/stone/packed mud/andesite; crumbling top.
 - `ecoscape:granite_headland`: igneous; jointing 0.7.
@@ -240,10 +254,10 @@ The layers start 8 blocks below sea level and repeat.
 
 **Preview:** `/ecoscape cliff` lists the styles. `/ecoscape cliff <style>` builds an 80-block strip in front of the player with sea level at their feet, using the same shape code and detail pass, so edit the JSON, `/reload`, rebuild. The strip is real blocks: use a creative test world.
 
-**Not done (discuss first):** stacks, stumps and arches; the shallow shelf; rock lines and pools; matching beach/stony-shore biomes to cliffness. Offline cross-sections could not be drawn (the block classes need the Fabric loader), so the shapes are tuned by reasoning only.
+**Next, agreed order (2026-12-19):** depth (shallow off beaches, deeper off cliffs), then stacks, stumps and arches, then rock lines and pools. Estuaries wait for rivers. Not planned yet: matching beach/stony-shore biomes. Offline cross-sections could not be drawn (the block classes need the Fabric loader), so the shapes are tuned by reasoning only.
 
 In-game tests:
-1. Coasts alternate between gentle shores and cliffs of about 12–30 blocks.
+1. Coasts are sandy beaches or cliffs of about 20–45 blocks, never grass at the water. Bays and coves have beaches at their heads, with cliffs on the headlands. Lagoons are rare.
 2. Strata colours follow the style, and the styles blend at cell borders.
 3. There are no floating rock slivers and no chunk-edge seams in the detail pass.
 4. Mountain steps get slabs and stairs.
@@ -276,7 +290,7 @@ Not decided or scheduled yet. Discuss each before building it.
      - **Cliff recipes:** numbers in JSON (datapack-overridable), not built structures and not drawn images. The user ruled out in-game building.
      - **Block detail:** the user wants it more complex than plain stone, with slabs, stairs and similar where suitable. That needs a block-detail pass after the terrain, because the terrain shape itself only makes full blocks.
      - **Preview:** a dev command to rebuild a test strip of coast after `/reload`.
-     - *Built 2026-12-19 (cliffs, styles, detail pass, preview): see "Coast cliffs" above. The rest of this item is still open.*
+     - *Built 2026-12-19 (cliffs, styles, detail pass, preview), then bays, beach-or-cliff coasts and taller cliffs: see "Coasts" above.*
    - **More beaches** where land meets the sea smoothly, and **cliffs** elsewhere, more detailed and realistic.
      - *Notes:* a "cliffiness" field along the coast. Gentle coasts get a wide, flat transition; steep coasts get a sharp continentalness step plus a cliff-face density with ledges or strata and undercuts.
      - *Biomes:* vanilla already picks beach for high-erosion coasts and stony shore for low-erosion ones. Driving erosion from the same field would keep shape and biome in agreement.
@@ -286,11 +300,172 @@ Not decided or scheduled yet. Discuss each before building it.
      - *Notes:* a shelf plateau in the continentalness profile, held shallow out to a shelf width, then a steep drop. Overlaps milestone 2.
    - **Rock lines and rock pools in shallow areas.**
      - *Notes:* rock lines (reef ridges, skerries) could be terrain shape. Rock pools are small decoration. Minecraft has no tides, so pools would sit on rocky shore platforms. Which mod owns the decoration is still open (Ecohaven decorates any terrain).
+   - **User feedback, 2026-12-19 (after the first cliff build).** User agreed: 60/40 beach/cliff, heights 20–45, estuaries with rivers, build in order. Bays, beach-or-cliff coasts and taller cliffs are BUILT; depth, then formations, then rock lines/pools are next:
+     - *Beaches common, and bays*: the coastline only has large-scale bends now. Plan: a bay field carving coves and bays of about 150–600 blocks into the land. Bays get beaches at their head; cliffs go on headlands (convex coast). Cliffness then follows coast shape as well as noise.
+     - *Taller, sharper, steeper cliffs*: plan: heights about 20–45 blocks, steepness near vertical, sharp tops by default, shorter fall-back behind the top. Existing styles retuned.
+     - *Never grass meeting the sea*: every coast column becomes BEACH, CLIFF or (later) ESTUARY. Beaches: a guaranteed sand strip from the waterline to a few blocks above sea, about 8–20 blocks wide, by a surface pass. Erosion is biased so vanilla also picks the beach biome there; cliff coasts pick stony shore. Estuaries need rivers (milestone 4), so they come with rivers.
+     - *Stacks, stumps, arches*: density shapes off cliff headlands. Stacks are noisy columns up to cliff height, 5–60 blocks out. Stumps are worn stacks near the waterline. Arches are a stack still joined to the headland with a sea tunnel cut through.
+     - *Shallow water off beaches, deeper off cliffs*: plan: a shelf in the depth profile. Beaches stay about 2–8 deep for 100–250 blocks, then drop to the shelf. Cliffs drop to 10–20 at the foot.
+     - *Rock lines and pools*: plan: a wave-cut rock platform at sea level in front of cliffs, with ridges along the rock bands (rock lines) and water-filled hollows (pools); occasional rock lines/skerries off sand beaches. Done in Ecoscape's detail pass, since the shape and the rock bands live here.
 3. **Terrain: fewer hilly areas, but guaranteed mountains somewhere on the map.** *Built 2026-12-18 (one range per continent; flatter erosion elsewhere).*
    - *Notes:* bias erosion toward flatter terrain in general.
    - *Mountains:* add deliberate mountain ranges as a field (a ridge line through a continent, lowering erosion and raising the peaks-and-valleys value), with at least one guaranteed. Fits milestone 2's per-continent character.
 4. **Realistic terrain, but not too large in scale.**
    - *Settled:* not oversized, but slightly larger than vanilla. Done as 1.25× horizontal and 1.15× vertical (see Terrain).
+
+### New direction: a world heightmap from real elevation data (decided 2026-12-19)
+
+The user judged the noise-based coasts (bays, beach/cliff classification) not realistic enough and asked for a data-driven approach. Decided:
+- **Real pieces + erosion:** the large shapes (coastline outlines, bays, mountain ranges, valleys) come from pieces of real elevation data, fitted to our continent layout, rotated/flipped/blended, with a light erosion pass to join them.
+- **Finite worlds first.** Infinite worlds come later (regions with blended edges).
+- **Scale:** 15–20 m per block horizontally (working value 17.5 m), heights stretched upward so cliffs and hills don't come out flat.
+
+Plan:
+1. Collect samples of real coastlines and mountains and show the user preview maps (no worldgen changes yet).
+2. Build the heightmap at world creation (finite worlds: one value every 8 blocks, about 1000 × 1000 for an 8192 lap) and drive terrain height from it.
+3. Rebuild the coast work on the true map: real distance to the coast, coast exposure decides beach or cliff, then depth, formations, and rivers/estuaries from traced water flow.
+   - Kept: cliff styles, the block-detail pass, the preview command.
+   - Replaced: the noise bays and the gradient-based coast distance.
+
+**Step 1 done (2026-12-19): sample previews.**
+- 15 tiles fetched to the scratchpad (`dem/tiles`); `dem/preview.py` renders regions at one pixel per 8 blocks (140 m).
+- Regions: Cornwall, Brittany (Crozon), Skye, Algarve, Corsica, Mallorca, Bernese Alps, Aquitaine.
+- Trial height stretch: `blocks = 220 × (1 − e^(−m/1400))`, so 100 m → 15 blocks, 1000 m → 112, 4460 m (Alps) → 211.
+- Observations:
+  - Real data gives rias/estuaries (Cornwall), sea lochs (Skye), a lagoon and dune coast (Aquitaine), and drowned valleys, all at a believable size.
+  - Lowland coasts stay low: Cornwall's median is 16 blocks above sea.
+- **Scale fact:** at 17.5 m/block an 8192 lap is 143 km across. With 25% land that is about 5100 km², so each of the 3 continents is about Skye-sized (1700 km²). Mallorca (3640 km²) and Corsica (8700 km²) are bigger than one continent.
+
+**Step 2, prototype (2026-12-19, user: regions with styles per continent, whole continent from real pieces).** `dem/proto.py` in the scratchpad (Python + numba). It builds one continent from a guide (`ecoscape-preview/GuideDump.java` dumps landness + mountains at 8-block cells).
+
+How it works:
+- **Library:** 6 styles, each with 1–3 real source areas: rias (Cornwall, Brittany, Galicia), highland (Skye, Kyle, Mull), mediterranean (Corsica, Sardinia, Mallorca), cliffs (Algarve/Vicentina, Normandy, Dorset), dunes (Aquitaine, Médoc, Landes), alpine (Alps).
+  - Land heights use the stretch above. Source sea cells use a placeholder sea floor (−3·√distance, to −60), so joins through water are smooth.
+- **Regions:** 3–5 on the main continent (about one per 2.5 million blocks²), from warped Voronoi cells; the mountain range is `alpine`.
+- **Quilting:** 96-cell pieces (768 blocks) with 24-cell overlap, raster order.
+  - 300 random windows × 8 orientations per slot, from the slot's style; on region borders, from both styles.
+  - Cost = overlap SSD/100 + 4 × outline mismatch (both blurred 6 cells) + 2 × shortfall under the range's target height (up to 160 blocks).
+  - One of the best 3 is picked. Joins are cut along the minimum-error path (Efros–Freeman) and feathered 3 cells.
+- **Finish:** sea floor recomputed from the final land, then 400k erosion droplets.
+- **Timing:** about 23 s for an 8192-lap continent, 84 s at 16384 (Python, one thread).
+
+Results:
+- The 16384 continent (17.5 million blocks²) looks like a believable real island: sea lochs and headlands in the north, a central massif, rias and islets in the south.
+- The 8192 continent has too few pieces: it is dominated by smooth lowland and keeps the guide's straight edges.
+- **Weak points:** too few sources per style (repetition, straight coasts from the cliffs/dunes sources); the range becomes a broad massif rather than a chain; region borders can still be abrupt; the sea floor is a placeholder.
+
+**Step 2b, prototype round 2 (2026-12-19, user: use 16384 and do another round).** Default finite size is now 1024 chunks. Changes:
+- **Library:** 5–6 sources per style (34 areas, 66 tiles).
+  - Added: Kerry, Pembrokeshire, north Brittany; Harris, Sutherland, Connemara; west Crete, Mani; Seven Sisters, Clare, Nazaré; Vendée, west Jutland; Pyrenees, Dolomites.
+- **Height stretch** changed to `0.85·m/17.5 + 30·(1 − e^(−m/400))`, i.e. about true scale with low ground lifted: 100 m → 11, 1000 m → 76, 2000 m → 127, 4460 m → 247 blocks. The old curve flattened summits.
+- **Costs:**
+  - overlap SSD divided by (100 + variance of the existing terrain there), so rough coasts aren't out-scored by smooth pieces;
+  - outline weight 3.5, blur 8;
+  - a height envelope (45 blocks, rising to 200 within about 1500 blocks of the range) penalises excess height;
+  - a range target up to 170 blocks.
+- **Pools:** on region borders, pieces come from both styles at ≥ 15%. Slots with ≥ 10% range cells may use alpine pieces (the range is narrower than a piece).
+- **Final soft cap** by distance from the range: `50 + 70·wide + 160·near` blocks, eased in over the top 25 blocks, so mountain blocks step down through foothills.
+- **Timing:** about 150 s per 16384 continent in Python.
+
+Result: seed 3 gives a real Alpine chain with snow peaks, valleys and foothills, sea lochs in the north and islands in the south. Remaining issues:
+- broad lowland regions (dunes style) are flat and plain;
+- occasional straight seams and N–S streaks from erosion on smooth slopes;
+- the guide's small islands are mostly ignored.
+
+**Step 3, ported into the mod (2026-12-19, user: "Port it into the mod and fix the mountain edges").** Package `worldgen/relief/`:
+- **Mountain-edge fix ("ramped joins"), replacing the soft cap.** Across every join between pieces, the jump is the height difference minus the local slope. A Poisson solve (FFT on the torus) turns those jumps into a step field S. Then `e += blur_σ(S) − S` with σ 30 cells, so each step becomes a slope about 1000 blocks wide. Applied before the 3-cell feather. Seen in the prototype and in the mod's own renders: the massifs now rise from foothills.
+- **`tools/relief/`:**
+  - `sources.py`: the 32 areas;
+  - `fetch_tiles.py`;
+  - `export_library.py` writes `src/main/resources/ecoscape/relief/library.bin.gz` (4.5 MB, 1 byte per cell in blocks). Attribution is in `ATTRIBUTION.txt` next to it and in `fabric.mod.json`. The data is not CC0.
+- **`ReliefLibrary`** loads the file once per JVM and precomputes the sea floor, blurred outline masks and candidate windows.
+- **`ReliefBuilder`** is the prototype in Java, periodic over the torus, with cells of 8 blocks:
+  1. the guide (`ContinentField.sample`: landness and mountains in one evaluation);
+  2. regions (wrapped flood fill; centres on every landmass ≥ 8000 cells; warped Voronoi);
+  3. quilting with seams on all filled sides, including the wrap;
+  4. ramped joins, then feathering;
+  5. droplet erosion (wrapping);
+  6. the sea floor.
+
+  It is deterministic: one sequential RNG, and candidate scoring is parallel by index. A 16384 world builds in about 8 s.
+- **`ReliefMap`:**
+  - bicubic height, plus derived landness (distance to the coast; low shores within 40 blocks dip into the coast band so they get beaches; sea depth) and erosion (local relief);
+  - cached in memory and in `<game dir>/ecoscape/relief/<key>.bin.gz`;
+  - used when the world is finite, both axes are ≥ 1536 blocks and the library is present; `-Decoscape.noRelief=true` turns it off.
+- **Wiring:**
+  - `ContinentMapFunction` owns the map (`reliefOf`) and outputs relief continentalness, with mushroom pull.
+  - `ecoscape:relief` (`ReliefFunction`) has modes height / factor (6 lowland → 3.5 mountain) / jaggedness 0 / erosion / weirdness (moved out of the |w| < 0.05 river band). It wraps the noise functions as `fallback` and compiles to them where there is no map (infinite worlds).
+  - `CoastCliffFunction` passes through, and `RockDetailFeature` uses `CoastPlan.NONE` (inland detail only).
+- **Tests:** `ReliefTest` (FFT, ramp, an 8192 build: deterministic, ≥ 85% outline agreement, continuous across the edge).
+- **Round 2: natural hills and valleys** (2026-12-19; the user found the terrain unnatural). Measured as the median height range over 136 blocks, built map vs real sources:
+  - Before: highland and mediterranean came out at about half their real relief (12 vs 28/23), and dunes and cliffs (genuinely flat) covered half the land.
+  - Cause: selection, not the joins or erosion (those cost 10–20%). The 45-block envelope and "best 3 of 3200" picked the smoothest, lowest pieces.
+  - Fixes:
+    - `ENVELOPE_BASE` 100 (the range lift is now +100);
+    - pick among the best 16;
+    - a hilliness term `W_ROUGH 2 × max(0, 1 − slope/median slope of the drawn windows)²`, using `Source.windowSlope`;
+    - a new inland style `hills` (Welsh Marches, Tuscany, Black Forest, Scottish Borders, Ardennes, Devon);
+    - `cliffs`/`dunes` are now coastal-only styles, in a band 24 cells (192 blocks) wide along each region's coast (`COAST_BAND`). Each region gets an inland style plus a coastal style (cliffs, dunes or its own; `hills` always gets a coastal one).
+  - After: highland 26–28, mediterranean 23–31, hills 15–20 (real 13), and all styles are at or above their sources.
+  - `ReliefBuilder.Stage` allows stage-by-stage diagnostics. `BUILD_VERSION` is now 2.
+  - Still to judge in-game:
+    - no detail below about 16 blocks (bicubic between 8-block cells; then local-relief exaggeration and detail noise, ideas C/D);
+    - some erosion streaks on smooth slopes.
+- **Round 3: flow-based erosion** (2026-12-19, user: "it'll help with rivers"). `FlowErosion` replaces the droplets, which left parallel grooves: about one drop per 8 cells, parallel paths on smooth slopes, possibly a grid bias.
+  - Each pass:
+    - a priority flood from the coast (hollows filled for routing only, so it gives a drainage order);
+    - every land cell drains into its steepest lower neighbour (8 neighbours);
+    - drainage area is summed downstream;
+    - an implicit stream-power update `h = (h + F·h_r)/(1+F)`, `F = K·√area/d`, `K = 0.1`, 5 passes. It never raises a cell, and land stays ≥ 0.6.
+  - Then:
+    - `widenValleys` spreads the cut sideways (2 × the blurred cut), so channels become V valleys rather than 1-cell trenches;
+    - `grade` makes every stream (area ≥ 200 cells ≈ 4 km² real; one cell is 140 m square) descend to the sea, lowering only (hollows on streams are cut through; lakes later, deliberately).
+  - Results on seed 1 and seed 3:
+    - 99.9% of stream cells descend;
+    - land is lowered by 4–5 blocks on average and rivers by about 11;
+    - relief rose (highland 31 vs real 28);
+    - a build takes about 11 s.
+  - `Result.drainage` (area per cell) is the starting point for rivers. It isn't cached on disk yet.
+  - `ReliefTest` also checks that ≥ 99% of streams descend. `BUILD_VERSION` is now 3.
+  - Data artefact: the dune sources (Landes) show forestry-parcel stripes, because the DSM includes canopy.
+- **In-game test 1** (2026-12-19, user): "feels more natural". Remaining quirks: floating islands and big cave openings in hills.
+  - Causes:
+    - Above the surface, vanilla's density falls by only `factor`/128 per block (`noiseGradientDensity`), so with factor 3.5–6 the base 3D noise lifts blobs about 10 blocks;
+    - vanilla's entrance noise, cheese caverns and noodle caves open onto slopes.
+  - Fix: `ReliefShapeFunction` (`ecoscape:relief_shape`, finite relief worlds only; otherwise it compiles to its input). It wraps the cave choice (with `terrain` = sloped cheese, inside the interpolation) and the noodle caves:
+    - nothing solid more than 3 blocks above the relief surface;
+    - below it, the terrain density is used and is solid from 3 blocks down;
+    - caves fade in between 6 and 12 blocks down;
+    - entrance patches (periodic noise, cell 160, smoothstep 0.42–0.6, about a tenth of the land) keep vanilla caves.
+  - Carvers (cave and canyon carvers in the biomes) are separate and not covered. If openings remain, they are the likely source.
+  - Tests: `ReliefShapeFunctionTest`.
+- **In-game test 2** (user): much preferred. Vanilla rivers still appeared.
+  - Cause: when a 3D function uses a 2D one, the optimiser wraps it in a `SliceFunction` sampler (`DfRewriteRule.SLICE_UNIFORM_AXES`), and `fieldOf`/`reliefOf` only looked through `CachingDensitySampler`. Some relief functions (the weirdness remap among them) therefore fell back to vanilla. The log showed "'continents' is not a continent map" for terrain_erosion and coast_cliffs.
+  - Fix: `ContinentMapFunction.find` walks any record wrapper's `DensitySampler` components (depth 8). `ReliefFunction` now warns if it ever falls back.
+- **Rivers and lakes** (2026-12-19, user: 3× width, keep rapids, lakes now):
+  - **Lakes:** `FlowErosion.lakes` takes connected hollows (filled − ground > 0.05) of ≥ 8 cells and ≥ 2.5 blocks deep, above sea level + 2, with the level at the spill height. `grade` no longer cuts through them. About 50 per 16384 world, median about 65 blocks across. At 1.5 deep there were 100–130, many of them puddle strings.
+  - **`RiverNetwork`** (built in `ReliefMap` from the final heights, so cached maps get the same network):
+    - rivers where ≥ 200 cells drain, outside lakes;
+    - width 3 × 2.5 m·√km² / 17.5, clamped 1–24; depth 1 + w/5, at most 5;
+    - water level `floor(e − 1)`, min-propagated downstream, at least the level of the lake a river runs into, 0 at the sea;
+    - course points smoothed over ±2 cells along the river, then Catmull-Rom with meander swing `(2 + 0.8w)·flat²·noise(56)`, a point every 0.5 blocks (about 430 000 per world), in 16-block buckets;
+    - `column(x, z, sea)` gives water top, bed top, bank cap and levee. Banks are a smoothstep from water top + 1 up to the natural ground over 2 (steep) to 2w ≤ 16 (flat) blocks; levees reach the water top within 0.6 of the bank. Lakes: water where the natural ground is below the water top within 1 cell of the hollow, with a rim (levee) at 2 cells. About 2–3 µs per lookup.
+    - Self-check `risingSteps` is 0.
+  - **`ecoscape:rivers` (`RiverFunction`):** final density wrapper, per block, with a per-thread column cache (4096). It carves the channel (air from the bed up) and caps the banks; levees and rims raise solid ground up to 6 blocks deep only.
+  - **`ecoscape:river_water` (`RiverWaterFeature`, RAW_GENERATION after rock detail):**
+    - fills air from the water top down to 48 blocks;
+    - bed materials: gravel in steep streams; sand, gravel and clay in lowland rivers; sand and mud at channel edges; mud, clay and gravel in lakes;
+    - schedules a fluid tick on top water next to air, so steps flow as riffles and falls;
+    - vanilla's freeze step makes ice in cold biomes.
+  - There is no river biome (no fish or squid in rivers yet) and no estuaries (coast work).
+  - `BUILD_VERSION` is now 4. Tests: `risingSteps == 0`, channels have a bed below the water, river water ≥ sea level.
+- **Next:**
+  1. in-game test;
+  2. coasts on the true map (beach/cliff by exposure, shelf);
+  3. stacks, stumps and arches; rock lines and pools;
+  4. estuaries with rivers.
+
+Data: Copernicus GLO-90 (free, attribution required: "© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA"), fetched from the OpenTopography mirror (`opentopography.s3.sdsc.edu/raster/COP90/COP90_hh/`). Land only (the sea is 0), so the sea floor would be ours, from distance to the coast and coast type.
 
 ## Rules for the code
 
@@ -302,7 +477,7 @@ Not decided or scheduled yet. Discuss each before building it.
 
 ## Settled questions
 
-- Default finite size: 512 chunks (8192 blocks).
+- Default finite size: 1024 chunks (16384 blocks), since 2026-12-19 (was 512).
 - Torus only. A cylinder picked on Exotic Worlds' World Shape screen isn't designed or tested for: the period capture still handles it, so seams line up, but climate falls back to the infinite-world behaviour.
 - Climate in the infinite world: spread about sensibly, no repeating bands (milestone 3).
 

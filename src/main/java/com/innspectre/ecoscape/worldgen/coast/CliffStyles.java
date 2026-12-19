@@ -112,26 +112,26 @@ public final class CliffStyles {
 	private static Map<Identifier, CliffStyle> defaults() {
 		Map<Identifier, CliffStyle> styles = new TreeMap<>();
 		// Sedimentary.
-		styles.put(Ecoscape.id("chalk"), new CliffStyle(CliffStyle.Rock.SEDIMENTARY, 3, 18, 30, 0.97F, 1, 1.0F, 2.0F,
+		styles.put(Ecoscape.id("chalk"), new CliffStyle(CliffStyle.Rock.SEDIMENTARY, 3, 28, 45, 0.98F, 1, 1.0F, 2.0F,
 				0.15F, 0.15F, layers(Blocks.CALCITE, 6, 0.55F, Blocks.DIORITE, 1, 0.9F), 0.0F, 0.1F, false,
-				CliffStyle.Top.ROUNDED, new CliffStyle.Detail(0.25F, 0.15F, 0.2F, 0.6F)));
-		styles.put(Ecoscape.id("layered_sandstone"), new CliffStyle(CliffStyle.Rock.SEDIMENTARY, 3, 12, 22, 0.85F, 4,
+				CliffStyle.Top.SHARP, new CliffStyle.Detail(0.25F, 0.15F, 0.2F, 0.6F)));
+		styles.put(Ecoscape.id("layered_sandstone"), new CliffStyle(CliffStyle.Rock.SEDIMENTARY, 3, 20, 36, 0.93F, 4,
 				2.0F, 3.0F, 0.3F, 0.25F, layers(Blocks.SANDSTONE, 3, 0.75F, Blocks.RED_SANDSTONE, 2, 0.45F,
 						Blocks.SMOOTH_SANDSTONE, 1, 0.95F, Blocks.SANDSTONE, 2, 0.6F), 0.0F, 0.0F, false,
 				CliffStyle.Top.SHARP, new CliffStyle.Detail(0.6F, 0.5F, 0.4F, 0.5F)));
-		styles.put(Ecoscape.id("banded_mudstone"), new CliffStyle(CliffStyle.Rock.SEDIMENTARY, 2, 10, 18, 0.75F, 3,
+		styles.put(Ecoscape.id("banded_mudstone"), new CliffStyle(CliffStyle.Rock.SEDIMENTARY, 2, 20, 32, 0.88F, 3,
 				1.5F, 2.0F, 0.1F, 0.35F, layers(Blocks.TUFF, 2, 0.4F, Blocks.STONE, 3, 0.8F, Blocks.PACKED_MUD, 1, 0.3F,
 						Blocks.ANDESITE, 2, 0.7F), 0.0F, 0.0F, false,
 				CliffStyle.Top.CRUMBLING, new CliffStyle.Detail(0.5F, 0.4F, 0.3F, 0.7F)));
 		// Igneous.
-		styles.put(Ecoscape.id("granite_headland"), new CliffStyle(CliffStyle.Rock.IGNEOUS, 3, 16, 28, 0.9F, 2, 2.0F,
+		styles.put(Ecoscape.id("granite_headland"), new CliffStyle(CliffStyle.Rock.IGNEOUS, 3, 24, 45, 0.96F, 2, 2.0F,
 				1.0F, 0.25F, 0.3F, layers(Blocks.GRANITE, 6, 0.9F, Blocks.STONE, 2, 0.85F), 0.0F, 0.7F, false,
 				CliffStyle.Top.SHARP, new CliffStyle.Detail(0.5F, 0.6F, 0.3F, 0.6F)));
-		styles.put(Ecoscape.id("basalt_columns"), new CliffStyle(CliffStyle.Rock.IGNEOUS, 2, 12, 24, 1.0F, 0, 0.0F,
+		styles.put(Ecoscape.id("basalt_columns"), new CliffStyle(CliffStyle.Rock.IGNEOUS, 2, 20, 38, 1.0F, 0, 0.0F,
 				1.0F, 0.2F, 0.1F, layers(Blocks.SMOOTH_BASALT, 4, 0.9F), 0.0F, 1.0F, true,
 				CliffStyle.Top.SHARP, new CliffStyle.Detail(0.2F, 0.1F, 0.1F, 0.5F)));
 		// Metamorphic.
-		styles.put(Ecoscape.id("slate"), new CliffStyle(CliffStyle.Rock.METAMORPHIC, 2, 14, 26, 0.85F, 2, 1.0F, 2.0F,
+		styles.put(Ecoscape.id("slate"), new CliffStyle(CliffStyle.Rock.METAMORPHIC, 2, 22, 40, 0.93F, 2, 1.0F, 2.0F,
 				0.2F, 0.45F, layers(Blocks.DEEPSLATE, 3, 0.85F, Blocks.TUFF, 1, 0.45F, Blocks.ANDESITE, 2, 0.7F,
 						Blocks.DEEPSLATE, 2, 0.85F), 35.0F, 0.2F, false,
 				CliffStyle.Top.SHARP, new CliffStyle.Detail(0.4F, 0.5F, 0.3F, 0.6F)));

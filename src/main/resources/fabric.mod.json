@@ -3,7 +3,7 @@
 	"id": "ecoscape",
 	"version": "${version}",
 	"name": "Ecoscape",
-	"description": "Terrain and world generation: continents, coasts, rivers and climate, as the landscape for Ecohaven and Ecology.",
+	"description": "Terrain and world generation: continents, coasts, rivers and climate, as the landscape for Ecohaven and Ecology. Relief data: Copernicus GLO-90 DEM, © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.",
 	"authors": [
 		"InnSpectre"
 	],

@@ -2,6 +2,8 @@ package com.innspectre.ecoscape;
 
 import com.innspectre.ecoscape.worldgen.coast.CliffStyles;
 import com.innspectre.ecoscape.worldgen.coast.RockDetailFeature;
+import com.innspectre.ecoscape.worldgen.relief.ReliefMap;
+import com.innspectre.ecoscape.worldgen.river.RiverWaterFeature;
 
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.biome.v1.BiomeModifications;
@@ -33,10 +35,15 @@ public class Ecoscape implements ModInitializer {
 	@Override
 	public void onInitialize() {
 		EcoscapeDensityFunctions.register();
+		// Relief maps take a while to build: keep them between sessions.
+		ReliefMap.setCacheDirectory(FabricLoader.getInstance().getGameDir().resolve("ecoscape").resolve("relief"));
 		CliffStyles.registerReloader();
 		// Rock detail in every overworld biome; it does nothing outside Ecoscape worlds.
 		BiomeModifications.addFeature(BiomeSelectors.foundInOverworld(), GenerationStep.Decoration.RAW_GENERATION,
 				RockDetailFeature.PLACED_FEATURE_KEY);
+		// River and lake water after it (finite relief worlds only).
+		BiomeModifications.addFeature(BiomeSelectors.foundInOverworld(), GenerationStep.Decoration.RAW_GENERATION,
+				RiverWaterFeature.PLACED_FEATURE_KEY);
 		EcoscapeCommands.register();
 
 		if (FabricLoader.getInstance().isModLoaded(EXOTIC_WORLDS_ID)) {

@@ -108,9 +108,9 @@ public record CliffStyle(Rock rock, int weight, int minHeight, int maxHeight, fl
 	public static final MapCodec<CliffStyle> CODEC = RecordCodecBuilder.mapCodec(i -> i.group(
 			Rock.CODEC.optionalFieldOf("rock", Rock.SEDIMENTARY).forGetter(CliffStyle::rock),
 			Codec.intRange(0, 1000).optionalFieldOf("weight", 1).forGetter(CliffStyle::weight),
-			Codec.intRange(4, 80).optionalFieldOf("min_height", 12).forGetter(CliffStyle::minHeight),
-			Codec.intRange(4, 80).optionalFieldOf("max_height", 24).forGetter(CliffStyle::maxHeight),
-			Codec.floatRange(0.0F, 1.0F).optionalFieldOf("steepness", 0.85F).forGetter(CliffStyle::steepness),
+			Codec.intRange(4, 80).optionalFieldOf("min_height", 20).forGetter(CliffStyle::minHeight),
+			Codec.intRange(4, 80).optionalFieldOf("max_height", 45).forGetter(CliffStyle::maxHeight),
+			Codec.floatRange(0.0F, 1.0F).optionalFieldOf("steepness", 0.95F).forGetter(CliffStyle::steepness),
 			Codec.intRange(0, 12).optionalFieldOf("ledges", 2).forGetter(CliffStyle::ledges),
 			Codec.floatRange(0.0F, 8.0F).optionalFieldOf("ledge_depth", 1.5F).forGetter(CliffStyle::ledgeDepth),
 			Codec.floatRange(0.0F, 8.0F).optionalFieldOf("undercut", 2.0F).forGetter(CliffStyle::undercut),

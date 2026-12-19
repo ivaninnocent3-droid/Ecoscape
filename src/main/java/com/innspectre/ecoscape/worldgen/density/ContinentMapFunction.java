@@ -6,12 +6,12 @@ import com.innspectre.ecoscape.worldgen.continent.ContinentalnessProfile;
 import com.innspectre.ecoscape.worldgen.continent.IslandType;
 import com.innspectre.ecoscape.worldgen.period.PeriodCapture;
 import com.innspectre.ecoscape.worldgen.period.WorldPeriod;
+import com.innspectre.ecoscape.worldgen.relief.ReliefMap;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 import net.minecraft.util.Interval;
-import net.minecraft.world.level.levelgen.densityfunction.CachingDensitySampler;
 import net.minecraft.world.level.levelgen.densityfunction.DensityBuffer;
 import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
 import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
@@ -28,6 +28,9 @@ import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
  *
  * <p>{@code detail} must be a vanilla {@code minecraft:noise} over an {@code ecoscape:} noise: Exotic Worlds makes it
  * periodic by itself, and compiling it is how the world period is learnt (see {@link PeriodCapture}).
+ *
+ * <p>In a finite world big enough for it, the map also builds the world's relief ({@link ReliefMap}), and then its
+ * output follows the relief's coastline instead (distance to the coast, sea depth).
  *
  * <p>JSON fields (all optional except {@code detail}): {@code land_fraction}, {@code finite_continents},
  * {@code continent_spacing} and {@code continent_chance} (infinite worlds), {@code island_chance},
@@ -86,21 +89,54 @@ public record ContinentMapFunction(DensityFunction detail, float landFraction, i
 			Ecoscape.LOGGER.info("Continent map compiled ({}, a continent every ~{} blocks).", period,
 					continentSpacing);
 		}
-		return new Sampler(field, compiled.value(), detailStrength);
+		return new Sampler(field, ReliefMap.forField(field), compiled.value(), detailStrength);
 	}
 
 	/**
-	 * The continent field behind a compiled continent map, looking through vanilla's cache wrapper, or
+	 * The continent field behind a compiled continent map, looking through wrappers ({@link #find}), or
 	 * {@code null} if {@code sampler} isn't one. Lets the terrain functions share the continents' layout (mountain
 	 * ranges) without a second copy of the settings.
 	 */
 	public static ContinentField fieldOf(DensitySampler sampler) {
-		DensitySampler current = sampler;
-		for (int depth = 0; depth < 8 && current != null; depth++) {
-			if (current instanceof Sampler map) {
-				return map.field();
+		Sampler map = find(sampler, 0);
+		return map == null ? null : map.field();
+	}
+
+	/**
+	 * The relief map behind a compiled continent map (finite worlds; see {@link ReliefMap}), or {@code null} if
+	 * there is none or {@code sampler} isn't a continent map.
+	 */
+	public static ReliefMap reliefOf(DensitySampler sampler) {
+		Sampler map = find(sampler, 0);
+		return map == null ? null : map.relief();
+	}
+
+	/**
+	 * Finds the continent map under the wrappers the compiler puts around a sampler: vanilla's cache, slices (a 2D
+	 * function used by a 3D one), context-bound samplers, and any other mod's wrapper that is a record holding the
+	 * sampler it wraps.
+	 */
+	private static Sampler find(DensitySampler sampler, int depth) {
+		if (sampler instanceof Sampler map) {
+			return map;
+		}
+		if (sampler == null || depth >= 8 || !(sampler instanceof Record)) {
+			return null;
+		}
+		for (java.lang.reflect.RecordComponent component : sampler.getClass().getRecordComponents()) {
+			if (!DensitySampler.class.isAssignableFrom(component.getType())) {
+				continue;
 			}
-			current = current instanceof CachingDensitySampler cache ? cache.input() : null;
+			try {
+				java.lang.reflect.Method accessor = component.getAccessor();
+				accessor.setAccessible(true);
+				Sampler found = find((DensitySampler) accessor.invoke(sampler), depth + 1);
+				if (found != null) {
+					return found;
+				}
+			} catch (ReflectiveOperationException | RuntimeException e) {
+				// Not readable: not a wrapper we can see through.
+			}
 		}
 		return null;
 	}
@@ -129,7 +165,7 @@ public record ContinentMapFunction(DensityFunction detail, float landFraction, i
 	}
 
 	/** Public so other Ecoscape functions can find the field (see {@link #fieldOf}). */
-	public record Sampler(ContinentField field, DensitySampler detail, float detailStrength)
+	public record Sampler(ContinentField field, ReliefMap relief, DensitySampler detail, float detailStrength)
 			implements DensitySampler {
 		@Override
 		public void sampleVolume(SamplerContext context, DensityBuffer outputBuffer, DensityVolume volume) {
@@ -151,6 +187,11 @@ public record ContinentMapFunction(DensityFunction detail, float landFraction, i
 		}
 
 		private float column(SamplerContext context, int blockX, int blockY, int blockZ) {
+			if (relief != null) {
+				return (float) ContinentalnessProfile.withMushroom(
+						ContinentalnessProfile.continentalness(relief.landness(blockX, blockZ)),
+						field.islandInfluence(IslandType.MUSHROOM, blockX, blockZ));
+			}
 			double landness = field.landness(blockX, blockZ);
 			if (detailStrength > 0.0F) {
 				landness += detailStrength * detail.sampleValue(context, blockX, blockY, blockZ);

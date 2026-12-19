@@ -1,0 +1,8 @@
+library.bin.gz is derived from the Copernicus DEM GLO-90 (Copernicus_DSM_30 tiles), resampled to 140 m and
+height-stretched by tools/relief/export_library.py.
+
+© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union
+and ESA; all rights reserved.
+
+The Copernicus DEM GLO-90 is distributed under the Copernicus DEM licence, which allows free use, modification and
+redistribution with this attribution. It is not covered by this mod's CC0 licence.

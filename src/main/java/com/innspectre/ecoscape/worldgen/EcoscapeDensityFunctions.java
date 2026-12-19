@@ -4,6 +4,10 @@ import com.innspectre.ecoscape.Ecoscape;
 import com.innspectre.ecoscape.worldgen.coast.RockDetailFeature;
 import com.innspectre.ecoscape.worldgen.density.CoastCliffFunction;
 import com.innspectre.ecoscape.worldgen.density.ContinentMapFunction;
+import com.innspectre.ecoscape.worldgen.density.ReliefFunction;
+import com.innspectre.ecoscape.worldgen.density.ReliefShapeFunction;
+import com.innspectre.ecoscape.worldgen.density.RiverFunction;
+import com.innspectre.ecoscape.worldgen.river.RiverWaterFeature;
 import com.innspectre.ecoscape.worldgen.density.TerrainErosionFunction;
 
 import net.minecraft.core.Registry;
@@ -28,7 +32,12 @@ public final class EcoscapeDensityFunctions {
 				TerrainErosionFunction.CODEC);
 		Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE, Ecoscape.id("coast_cliffs"),
 				CoastCliffFunction.CODEC);
+		Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE, Ecoscape.id("relief"), ReliefFunction.CODEC);
+		Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE, Ecoscape.id("relief_shape"),
+				ReliefShapeFunction.CODEC);
+		Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE, Ecoscape.id("rivers"), RiverFunction.CODEC);
 		RockDetailFeature.register();
+		RiverWaterFeature.register();
 	}
 
 	private EcoscapeDensityFunctions() {

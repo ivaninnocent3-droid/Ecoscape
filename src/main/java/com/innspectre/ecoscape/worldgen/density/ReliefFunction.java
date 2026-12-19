@@ -1,0 +1,146 @@
+package com.innspectre.ecoscape.worldgen.density;
+
+import com.innspectre.ecoscape.Ecoscape;
+import com.innspectre.ecoscape.worldgen.relief.ReliefMap;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import net.minecraft.util.Interval;
+import net.minecraft.util.StringRepresentable;
+import net.minecraft.world.level.levelgen.densityfunction.DensityBuffer;
+import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
+import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
+import net.minecraft.world.level.levelgen.densityfunction.DensityVolume;
+import net.minecraft.world.level.levelgen.densityfunction.DfRewriteRule;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
+
+/**
+ * {@code ecoscape:relief}: one terrain parameter from the world's relief map ({@link ReliefMap}, finite worlds), or
+ * {@code fallback} where there is none (infinite worlds, too-small worlds): then it compiles to {@code fallback}
+ * itself, at no cost.
+ *
+ * <p>{@code continents} must be the continent map ({@code ecoscape:continent_map}), which owns the relief map.
+ * Modes (all 2D):
+ * <ul>
+ *   <li>{@code height}: height above sea level in 128-block units (replaces the offset spline);</li>
+ *   <li>{@code factor}: terrain factor, high on lowland (the heightmap rules), lower on mountains (more 3D noise
+ *   crags);</li>
+ *   <li>{@code jaggedness}: 0 (the relief has its own peaks);</li>
+ *   <li>{@code erosion}: biome erosion from local relief;</li>
+ *   <li>{@code weirdness}: {@code fallback} (the ridge noise) moved out of the narrow band around 0 where vanilla
+ *   puts river biomes, as the relief has no rivers yet.</li>
+ * </ul>
+ */
+public record ReliefFunction(Mode mode, DensityFunction fallback, DensityFunction continents)
+		implements DensityFunction {
+	public static final MapCodec<ReliefFunction> CODEC = RecordCodecBuilder.mapCodec(i -> i.group(
+			Mode.CODEC.fieldOf("mode").forGetter(ReliefFunction::mode),
+			DensityFunction.CODEC.fieldOf("fallback").forGetter(ReliefFunction::fallback),
+			DensityFunction.CODEC.fieldOf("continents").forGetter(ReliefFunction::continents)
+	).apply(i, ReliefFunction::new));
+
+	/** Vanilla's river-biome band: |weirdness| below this. */
+	private static final float RIVER_BAND = 0.05F;
+	private static final float LOWLAND_FACTOR = 6.0F;
+	private static final float MOUNTAIN_FACTOR = 3.5F;
+
+	public enum Mode implements StringRepresentable {
+		HEIGHT("height", -0.6F, 2.6F),
+		FACTOR("factor", MOUNTAIN_FACTOR, LOWLAND_FACTOR),
+		JAGGEDNESS("jaggedness", 0.0F, 0.0F),
+		EROSION("erosion", -1.0F, 1.0F),
+		WEIRDNESS("weirdness", -1.0F, 1.0F);
+
+		public static final Codec<Mode> CODEC = StringRepresentable.fromEnum(Mode::values);
+		private final String name;
+		private final float min;
+		private final float max;
+
+		Mode(String name, float min, float max) {
+			this.name = name;
+			this.min = min;
+			this.max = max;
+		}
+
+		@Override
+		public String getSerializedName() {
+			return name;
+		}
+	}
+
+	@Override
+	public DensitySampler compileSampler(DensityFunction.CompileContext context) {
+		DensitySampler continentSampler = continents.compileSampler(context);
+		ReliefMap relief = ContinentMapFunction.reliefOf(continentSampler);
+		if (relief == null && ContinentMapFunction.fieldOf(continentSampler) == null) {
+			Ecoscape.LOGGER.warn("ecoscape:relief ({}): 'continents' is not a continent map; using the fallback.",
+					mode.getSerializedName());
+		}
+		DensitySampler fallbackSampler = fallback.compileSampler(context);
+		if (relief == null) {
+			return fallbackSampler;
+		}
+		return new Sampler(mode, relief, fallbackSampler);
+	}
+
+	@Override
+	public DensityFunction rewriteChildren(DfRewriteRule rule) {
+		DensityFunction newFallback = rule.rewrite(fallback);
+		DensityFunction newContinents = rule.rewrite(continents);
+		return newFallback == fallback && newContinents == continents ? this
+				: new ReliefFunction(mode, newFallback, newContinents);
+	}
+
+	@Override
+	public Interval range() {
+		return Interval.encapsulating(fallback.range(), Interval.of(mode.min, mode.max));
+	}
+
+	@Override
+	public @DensityFunction.Axes int domainAxes() {
+		return AXIS_X | AXIS_Z;
+	}
+
+	@Override
+	public MapCodec<ReliefFunction> codec() {
+		return CODEC;
+	}
+
+	private record Sampler(Mode mode, ReliefMap relief, DensitySampler fallback) implements DensitySampler {
+		@Override
+		public void sampleVolume(SamplerContext context, DensityBuffer outputBuffer, DensityVolume volume) {
+			int index = 0;
+			int sizeY = volume.sizeY();
+			int blockY = volume.blockY(0);
+			for (int z = 0; z < volume.sizeZ(); z++) {
+				int blockZ = volume.blockZ(z);
+				for (int x = 0; x < volume.sizeX(); x++) {
+					outputBuffer.setRange(index, sizeY, column(context, volume.blockX(x), blockY, blockZ));
+					index += sizeY;
+				}
+			}
+		}
+
+		@Override
+		public float sampleValue(SamplerContext context, int blockX, int blockY, int blockZ) {
+			return column(context, blockX, blockY, blockZ);
+		}
+
+		private float column(SamplerContext context, int x, int y, int z) {
+			return switch (mode) {
+				case HEIGHT -> (float) (relief.height(x, z) / 128.0);
+				case FACTOR -> {
+					double mountain = Math.clamp(relief.height(x, z) / 150.0, 0.0, 1.0);
+					yield (float) (LOWLAND_FACTOR + mountain * (MOUNTAIN_FACTOR - LOWLAND_FACTOR));
+				}
+				case JAGGEDNESS -> 0.0F;
+				case EROSION -> (float) relief.erosion(x, z);
+				case WEIRDNESS -> {
+					float w = fallback.sampleValue(context, x, y, z);
+					float a = Math.abs(w);
+					yield a >= 1.0F ? w : Math.copySign(RIVER_BAND + a * (1.0F - RIVER_BAND), w);
+				}
+			};
+		}
+	}
+}

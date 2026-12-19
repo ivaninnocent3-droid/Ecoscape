@@ -2,6 +2,7 @@ package com.innspectre.ecoscape.command;
 
 import com.innspectre.ecoscape.worldgen.coast.CliffStyle;
 import com.innspectre.ecoscape.worldgen.coast.CoastField;
+import com.innspectre.ecoscape.worldgen.coast.CoastPlan;
 import com.innspectre.ecoscape.worldgen.coast.RockDetail;
 import com.innspectre.ecoscape.worldgen.period.WorldPeriod;
 
@@ -87,7 +88,7 @@ final class CliffPreview {
 		// The detail pass treats every column of the strip as cliff coast.
 		RandomSource random = RandomSource.create(level.getSeed() ^ feet.asLong());
 		RockDetail.decorate(level, minX, minZ, maxX, maxZ, seaLevel, Heightmap.Types.OCEAN_FLOOR,
-				(x, z) -> coast.column(style, x, z, seaLevel), random);
+				(x, z) -> CoastPlan.cliffOnly(coast.column(style, x, z, seaLevel)), random);
 		return new Result(minX, minZ, maxX, maxZ, maxHeight);
 	}
 

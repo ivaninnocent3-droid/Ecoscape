@@ -12,16 +12,24 @@
       "type": "minecraft:add",
       "left": -0.50375,
       "right": {
-        "type": "minecraft:add",
-        "left": "ecoscape:overworld/height",
-        "right": {
-          "type": "minecraft:mul",
-          "left": 0.15,
-          "right": {
-            "type": "minecraft:max",
+        "type": "minecraft:cache",
+        "input": {
+          "type": "ecoscape:relief",
+          "continents": "ecoscape:overworld/continents",
+          "fallback": {
+            "type": "minecraft:add",
             "left": "ecoscape:overworld/height",
-            "right": 0.0
-          }
+            "right": {
+              "type": "minecraft:mul",
+              "left": 0.15,
+              "right": {
+                "type": "minecraft:max",
+                "left": "ecoscape:overworld/height",
+                "right": 0.0
+              }
+            }
+          },
+          "mode": "height"
         }
       }
     }

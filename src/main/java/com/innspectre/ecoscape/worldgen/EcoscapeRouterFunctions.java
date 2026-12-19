@@ -3,6 +3,9 @@ package com.innspectre.ecoscape.worldgen;
 import com.innspectre.ecoscape.Ecoscape;
 import com.innspectre.ecoscape.worldgen.density.CoastCliffFunction;
 import com.innspectre.ecoscape.worldgen.density.ContinentMapFunction;
+import com.innspectre.ecoscape.worldgen.density.ReliefFunction;
+import com.innspectre.ecoscape.worldgen.density.ReliefShapeFunction;
+import com.innspectre.ecoscape.worldgen.density.RiverFunction;
 import com.innspectre.ecoscape.worldgen.density.TerrainErosionFunction;
 
 import net.minecraft.core.HolderGetter;
@@ -18,6 +21,8 @@ import net.minecraft.world.level.levelgen.densityfunction.DensityFunctions;
 import net.minecraft.world.level.levelgen.densityfunction.op.SplineFunction;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
+import java.util.Optional;
+
 /**
  * Named density functions ({@code data/ecoscape/worldgen/density_function/}) that Ecoscape's overworld noise router
  * is built from. Written by datagen.
@@ -32,7 +37,11 @@ import net.minecraft.world.level.levelgen.synth.NormalNoise;
  * </ul>
  * Scale: erosion, ridges and the jagged peaks noise are {@link #HORIZONTAL_SCALE} × wider than vanilla, and terrain
  * above sea level is 1 + {@link #VERTICAL_STRETCH} × taller (the offset spline's positive part), so landforms are a little
- * larger than vanilla's without being oversized. Temperature and vegetation are still vanilla's (milestone 3).
+ * larger than vanilla's without being oversized.
+ *
+ * <p>Finite worlds big enough for it use a relief map built from real terrain instead ({@link ReliefFunction},
+ * {@link com.innspectre.ecoscape.worldgen.relief.ReliefMap}): height, factor, jaggedness, biome erosion and
+ * continentalness come from it, and the noise stack above is only the fallback. Temperature and vegetation are still vanilla's (milestone 3).
  */
 public final class EcoscapeRouterFunctions {
 	public static final ResourceKey<DensityFunction> CONTINENTS = key("overworld/continents");
@@ -83,10 +92,13 @@ public final class EcoscapeRouterFunctions {
 		DensityFunction erosionNoise = DensityFunctions.shiftedNoise2d(shiftX, shiftZ, xzScale,
 				noises.getOrThrow(Noises.EROSION));
 		DensityFunction erosion = NoiseRouterData.registerAndWrap(context, EROSION,
-				DensityFunctions.cache(TerrainErosionFunction.withDefaults(continents, erosionNoise)));
+				DensityFunctions.cache(new ReliefFunction(ReliefFunction.Mode.EROSION,
+						TerrainErosionFunction.withDefaults(continents, erosionNoise), continents)));
 
 		DensityFunction ridges = NoiseRouterData.registerAndWrap(context, RIDGES, DensityFunctions.cache(
-				DensityFunctions.shiftedNoise2d(shiftX, shiftZ, xzScale, noises.getOrThrow(Noises.RIDGE))));
+				new ReliefFunction(ReliefFunction.Mode.WEIRDNESS,
+						DensityFunctions.shiftedNoise2d(shiftX, shiftZ, xzScale, noises.getOrThrow(Noises.RIDGE)),
+						continents)));
 		DensityFunction ridgesFolded = NoiseRouterData.registerAndWrap(context, RIDGES_FOLDED,
 				NoiseRouterData.peaksAndValleys(ridges));
 
@@ -113,22 +125,27 @@ public final class EcoscapeRouterFunctions {
 		// Height above sea level, in units of 128 blocks; the positive part is stretched.
 		DensityFunction height = NoiseRouterData.registerAndWrap(context, HEIGHT, DensityFunctions.cache(
 				DensityFunctions.spline(TerrainProvider.overworldOffset(continents, erosion, ridges, false))));
-		DensityFunction scaledHeight = DensityFunctions.add(height, DensityFunctions.mul(
+		DensityFunction noiseHeight = DensityFunctions.add(height, DensityFunctions.mul(
 				DensityFunctions.constant(VERTICAL_STRETCH), DensityFunctions.max(height, DensityFunctions.zero())));
+		// Finite worlds: the relief map's height instead (see ReliefFunction).
+		DensityFunction scaledHeight = DensityFunctions.cache(
+				new ReliefFunction(ReliefFunction.Mode.HEIGHT, noiseHeight, continentsFunction));
 		DensityFunction offset = NoiseRouterData.registerAndWrap(context, names.offset(),
 				NoiseRouterData.splineWithBlending(
 						DensityFunctions.add(DensityFunctions.constant(NoiseRouterData.GLOBAL_OFFSET), scaledHeight),
 						DensityFunctions.blendOffset()));
 		DensityFunction factor = NoiseRouterData.registerAndWrap(context, names.factor(),
-				NoiseRouterData.splineWithBlending(DensityFunctions.spline(
-						TerrainProvider.overworldFactor(continents, erosion, weirdness, ridges, false)),
-						NoiseRouterData.BLENDING_FACTOR));
+				NoiseRouterData.splineWithBlending(new ReliefFunction(ReliefFunction.Mode.FACTOR,
+						DensityFunctions.spline(
+								TerrainProvider.overworldFactor(continents, erosion, weirdness, ridges, false)),
+						continentsFunction), NoiseRouterData.BLENDING_FACTOR));
 		DensityFunction depth = NoiseRouterData.registerAndWrap(context, names.depth(),
 				NoiseRouterData.offsetToDepth(offset));
 		DensityFunction unscaledJaggedness = NoiseRouterData.registerAndWrap(context, names.jaggedness(),
-				NoiseRouterData.splineWithBlending(DensityFunctions.spline(
-						TerrainProvider.overworldJaggedness(continents, erosion, weirdness, ridges, false)),
-						NoiseRouterData.BLENDING_JAGGEDNESS));
+				NoiseRouterData.splineWithBlending(new ReliefFunction(ReliefFunction.Mode.JAGGEDNESS,
+						DensityFunctions.spline(
+								TerrainProvider.overworldJaggedness(continents, erosion, weirdness, ridges, false)),
+						continentsFunction), NoiseRouterData.BLENDING_JAGGEDNESS));
 		DensityFunction jaggedness = DensityFunctions.cache(
 				DensityFunctions.mul(unscaledJaggedness, jaggedNoise.halfNegative()));
 		DensityFunction initialDensity = NoiseRouterData.noiseGradientDensity(factor,
@@ -141,15 +158,23 @@ public final class EcoscapeRouterFunctions {
 		context.register(names.chunkSurfaceLevel(), DensityFunctions.interpolated(surfaceLevel, 16, 1));
 		DensityFunction surfaceWithEntrances = DensityFunctions.min(slopedCheese,
 				NoiseRouterData.getFunction(functions, NoiseRouterData.ENTRANCES).mul(5.0F));
-		DensityFunction caves = DensityFunctions.rangeChoice(slopedCheese, -1000000.0F,
+		DensityFunction vanillaCaves = DensityFunctions.rangeChoice(slopedCheese, -1000000.0F,
 				NoiseRouterData.SURFACE_DENSITY_THRESHOLD, surfaceWithEntrances,
 				NoiseRouterData.underground(functions, noises, slopedCheese));
+		// Finite worlds: no floating land, and caves only open to the surface in a few places (ReliefShapeFunction).
+		DensityFunction caves = new ReliefShapeFunction(vanillaCaves, Optional.of(slopedCheese), continentsFunction,
+				SEA_LEVEL);
+		DensityFunction noodles = new ReliefShapeFunction(
+				NoiseRouterData.getFunction(functions, NoiseRouterData.NOODLE), Optional.empty(), continentsFunction,
+				SEA_LEVEL);
 		DensityFunction baseDensity = NoiseRouterData.registerAndWrap(context, BASE_DENSITY, DensityFunctions.add(
 				DensityFunctions.min(NoiseRouterData.postProcess(NoiseRouterData.slideOverworld(false, caves), 4, 8),
-						NoiseRouterData.getFunction(functions, NoiseRouterData.NOODLE)),
+						noodles),
 				DensityFunctions.beardifier()));
 		// Sea cliffs are cut in last, block by block (not interpolated), so ledges stay sharp.
-		context.register(names.finalDensity(), new CoastCliffFunction(baseDensity, continentsFunction, SEA_LEVEL));
+		// Then the relief map's rivers (finite worlds), also block by block.
+		context.register(names.finalDensity(), new RiverFunction(
+				new CoastCliffFunction(baseDensity, continentsFunction, SEA_LEVEL), continentsFunction, SEA_LEVEL));
 	}
 
 	private static ResourceKey<DensityFunction> key(String path) {

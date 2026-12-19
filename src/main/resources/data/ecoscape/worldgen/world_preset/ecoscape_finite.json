@@ -21,12 +21,12 @@
           "id": "exotic_worlds:torus",
           "wrapping": {
             "x": {
-              "min_chunk": -256,
-              "max_chunk": 256
+              "min_chunk": -512,
+              "max_chunk": 512
             },
             "z": {
-              "min_chunk": -256,
-              "max_chunk": 256
+              "min_chunk": -512,
+              "max_chunk": 512
             }
           },
           "climate_compression": false,
@@ -48,12 +48,12 @@
           "id": "exotic_worlds:torus",
           "wrapping": {
             "x": {
-              "min_chunk": -32,
-              "max_chunk": 32
+              "min_chunk": -64,
+              "max_chunk": 64
             },
             "z": {
-              "min_chunk": -32,
-              "max_chunk": 32
+              "min_chunk": -64,
+              "max_chunk": 64
             }
           },
           "climate_compression": false,

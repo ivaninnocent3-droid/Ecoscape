@@ -1,5 +1,10 @@
 {
-  "type": "ecoscape:coast_cliffs",
+  "type": "ecoscape:rivers",
   "continents": "ecoscape:overworld/continents",
-  "input": "ecoscape:overworld/base_density"
+  "input": {
+    "type": "ecoscape:coast_cliffs",
+    "continents": "ecoscape:overworld/continents",
+    "input": "ecoscape:overworld/base_density"
+  },
+  "sea_level": 63
 }

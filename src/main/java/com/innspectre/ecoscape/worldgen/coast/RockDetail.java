@@ -2,6 +2,7 @@ package com.innspectre.ecoscape.worldgen.coast;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
@@ -14,7 +15,10 @@ import net.minecraft.world.level.levelgen.Heightmap;
  * The block-detail pass on rock, after the terrain: used by world generation ({@link RockDetailFeature}, one chunk
  * at a time) and by the cliff preview command.
  *
- * <p>Coastal cliff columns (where {@link ColumnSource#coastal} gives a cliff column):
+ * <p>Beach columns (from the {@link CoastPlan}): sand over sandstone, out into the shallows and up to a few blocks
+ * above sea level.
+ *
+ * <p>Coastal cliff columns (cliff plans near the coastline):
  * <ol>
  *   <li>the terrain's plain rock on the exposed face (and one block in) takes the style's layer for its height;</li>
  *   <li>sand left on a cliff top by the beach surface rules becomes grass and dirt;</li>
@@ -30,42 +34,25 @@ import net.minecraft.world.level.levelgen.Heightmap;
 public final class RockDetail {
 	/** Slab, stair and lip chances away from coastal cliffs (no rubble inland). */
 	public static final CliffStyle.Detail INLAND_DETAIL = new CliffStyle.Detail(0.45F, 0.35F, 0.0F, 0.0F);
-	/** A cliff column must be within this many blocks of open water. */
-	private static final int[] WATER_PROBES = {3, 6, 10, 14};
 	private static final double RUBBLE_SCALE = 0.25;
+	/** Cliff detail (layers, steps, lips, rubble) only this far inland of the coastline. */
+	private static final double CLIFF_DETAIL_REACH = 40.0;
+	/** Sand reaches this far behind the back of the beach (on the cut-back slope, below {@link #SAND_TOP}). */
+	private static final double SAND_BEHIND = 12.0;
+	/** Sand only up to this many blocks above sea level; higher ground behind a beach keeps its grass. */
+	private static final int SAND_TOP = 4;
+	private static final int SAND_DEPTH = 4;
+	private static final int SANDSTONE_DEPTH = 2;
 
-	/** Where coastal cliffs are. */
+	/** What the coast does at each column. */
+	@FunctionalInterface
 	public interface ColumnSource {
-		/** The cliff column at {@code (x, z)}, or {@code null} if it isn't a coastal cliff. */
-		CoastField.Column coastal(int x, int z);
+		CoastPlan plan(int x, int z);
 	}
 
-	/** The usual source in a world: cliff coast near water. */
-	public static ColumnSource worldSource(WorldGenLevel level, CoastField coast, Heightmap.Types heightmap,
-			int seaLevel) {
-		return (x, z) -> {
-			if (coast.cliffness(x, z) < 0.25) {
-				return null;
-			}
-			if (!nearWater(level, heightmap, x, z, seaLevel)) {
-				return null;
-			}
-			CoastField.StyleMix mix = coast.styles(x, z);
-			return mix == null ? null : coast.column(mix.first(), x, z, seaLevel);
-		};
-	}
-
-	private static boolean nearWater(WorldGenLevel level, Heightmap.Types heightmap, int x, int z, int seaLevel) {
-		for (int distance : WATER_PROBES) {
-			for (Direction direction : Direction.Plane.HORIZONTAL) {
-				int top = level.getHeight(heightmap, x + direction.getStepX() * distance,
-						z + direction.getStepZ() * distance) - 1;
-				if (top < seaLevel - 1) {
-					return true;
-				}
-			}
-		}
-		return false;
+	/** The usual source in a world: the same plan the terrain was shaped with. */
+	public static ColumnSource worldSource(CoastField coast, CoastPlan.Landness landness, int seaLevel) {
+		return (x, z) -> CoastPlan.compute(coast, landness, x, z, seaLevel);
 	}
 
 	/** Runs the pass over the area. Returns whether anything changed. */
@@ -76,7 +63,14 @@ public final class RockDetail {
 		CoastField.Column[] columns = new CoastField.Column[(maxX - minX + 1) * (maxZ - minZ + 1)];
 		for (int z = minZ; z <= maxZ; z++) {
 			for (int x = minX; x <= maxX; x++) {
-				columns[(z - minZ) * (maxX - minX + 1) + x - minX] = source.coastal(x, z);
+				CoastPlan plan = source.plan(x, z);
+				int index = (z - minZ) * (maxX - minX + 1) + x - minX;
+				if (plan.kind() == CoastPlan.Kind.CLIFF && plan.d() <= CLIFF_DETAIL_REACH) {
+					columns[index] = plan.column();
+				} else if (plan.kind() == CoastPlan.Kind.BEACH
+						&& plan.d() <= plan.beachWidth() + SAND_BEHIND) {
+					changed |= sand(level, pos, x, z, level.getHeight(heightmap, x, z) - 1, seaLevel);
+				}
 			}
 		}
 		for (int z = minZ; z <= maxZ; z++) {
@@ -154,6 +148,32 @@ public final class RockDetail {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * A beach column: the top {@link #SAND_DEPTH} blocks become sand and the next {@link #SANDSTONE_DEPTH} sandstone,
+	 * replacing soil, gravel, clay and plain rock (stopping at anything else, such as red sand or ores). Under water
+	 * too, so the shallows are sandy.
+	 */
+	private static boolean sand(WorldGenLevel level, BlockPos.MutableBlockPos pos, int x, int z, int top,
+			int seaLevel) {
+		if (top > seaLevel + SAND_TOP || top < seaLevel - 16) {
+			return false;
+		}
+		boolean changed = false;
+		for (int y = top; y > top - SAND_DEPTH - SANDSTONE_DEPTH; y--) {
+			BlockState state = level.getBlockState(pos.set(x, y, z));
+			Block block = y > top - SAND_DEPTH ? Blocks.SAND : Blocks.SANDSTONE;
+			if (state.is(block)) {
+				continue;
+			}
+			if (!state.is(BlockTags.DIRT) && !state.is(Blocks.GRAVEL) && !state.is(Blocks.CLAY)
+					&& !RockBlocks.isBaseRock(state) && !state.is(Blocks.SAND) && !state.is(Blocks.SANDSTONE)) {
+				break;
+			}
+			changed |= level.setBlock(pos, block.defaultBlockState(), 2);
+		}
+		return changed;
 	}
 
 	/** Beach sand on a cliff top (well above the sea) becomes grass with dirt under it. */
