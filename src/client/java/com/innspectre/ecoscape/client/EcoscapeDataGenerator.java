@@ -7,6 +7,7 @@ import net.minecraft.core.RegistrySetBuilder;
 import net.minecraft.core.registries.Registries;
 
 import com.innspectre.ecoscape.worldgen.EcoscapeDensityFunctions;
+import com.innspectre.ecoscape.worldgen.EcoscapeFeatures;
 import com.innspectre.ecoscape.worldgen.EcoscapeNoiseSettings;
 import com.innspectre.ecoscape.worldgen.EcoscapeNoises;
 import com.innspectre.ecoscape.worldgen.EcoscapeRouterFunctions;
@@ -30,5 +31,7 @@ public class EcoscapeDataGenerator implements DataGeneratorEntrypoint {
 		registryBuilder.add(Registries.NOISE, EcoscapeNoises::bootstrap);
 		registryBuilder.add(Registries.DENSITY_FUNCTION, EcoscapeRouterFunctions::bootstrap);
 		registryBuilder.add(Registries.NOISE_SETTINGS, EcoscapeNoiseSettings::bootstrap);
+		registryBuilder.add(Registries.FEATURE, EcoscapeFeatures::bootstrapFeatures);
+		registryBuilder.add(Registries.PLACED_FEATURE, EcoscapeFeatures::bootstrapPlaced);
 	}
 }

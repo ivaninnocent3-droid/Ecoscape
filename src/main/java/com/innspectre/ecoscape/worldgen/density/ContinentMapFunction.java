@@ -3,6 +3,7 @@ package com.innspectre.ecoscape.worldgen.density;
 import com.innspectre.ecoscape.Ecoscape;
 import com.innspectre.ecoscape.worldgen.continent.ContinentField;
 import com.innspectre.ecoscape.worldgen.continent.ContinentalnessProfile;
+import com.innspectre.ecoscape.worldgen.continent.IslandType;
 import com.innspectre.ecoscape.worldgen.period.PeriodCapture;
 import com.innspectre.ecoscape.worldgen.period.WorldPeriod;
 import com.mojang.serialization.Codec;
@@ -10,6 +11,7 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 import net.minecraft.util.Interval;
+import net.minecraft.world.level.levelgen.densityfunction.CachingDensitySampler;
 import net.minecraft.world.level.levelgen.densityfunction.DensityBuffer;
 import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
 import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
@@ -87,6 +89,22 @@ public record ContinentMapFunction(DensityFunction detail, float landFraction, i
 		return new Sampler(field, compiled.value(), detailStrength);
 	}
 
+	/**
+	 * The continent field behind a compiled continent map, looking through vanilla's cache wrapper, or
+	 * {@code null} if {@code sampler} isn't one. Lets the terrain functions share the continents' layout (mountain
+	 * ranges) without a second copy of the settings.
+	 */
+	public static ContinentField fieldOf(DensitySampler sampler) {
+		DensitySampler current = sampler;
+		for (int depth = 0; depth < 8 && current != null; depth++) {
+			if (current instanceof Sampler map) {
+				return map.field();
+			}
+			current = current instanceof CachingDensitySampler cache ? cache.input() : null;
+		}
+		return null;
+	}
+
 	@Override
 	public DensityFunction rewriteChildren(DfRewriteRule rule) {
 		DensityFunction newDetail = rule.rewrite(detail);
@@ -110,7 +128,8 @@ public record ContinentMapFunction(DensityFunction detail, float landFraction, i
 		return CODEC;
 	}
 
-	private record Sampler(ContinentField field, DensitySampler detail, float detailStrength)
+	/** Public so other Ecoscape functions can find the field (see {@link #fieldOf}). */
+	public record Sampler(ContinentField field, DensitySampler detail, float detailStrength)
 			implements DensitySampler {
 		@Override
 		public void sampleVolume(SamplerContext context, DensityBuffer outputBuffer, DensityVolume volume) {
@@ -136,7 +155,9 @@ public record ContinentMapFunction(DensityFunction detail, float landFraction, i
 			if (detailStrength > 0.0F) {
 				landness += detailStrength * detail.sampleValue(context, blockX, blockY, blockZ);
 			}
-			return (float) ContinentalnessProfile.continentalness(landness);
+			double continentalness = ContinentalnessProfile.continentalness(landness);
+			return (float) ContinentalnessProfile.withMushroom(continentalness,
+					field.islandInfluence(IslandType.MUSHROOM, blockX, blockZ));
 		}
 	}
 }

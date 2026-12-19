@@ -19,6 +19,8 @@ public class EcoscapeWorldgenProvider extends FabricDynamicRegistryProvider {
 		entries.addAll(registries.lookupOrThrow(Registries.NOISE));
 		entries.addAll(registries.lookupOrThrow(Registries.DENSITY_FUNCTION));
 		entries.addAll(registries.lookupOrThrow(Registries.NOISE_SETTINGS));
+		entries.addAll(registries.lookupOrThrow(Registries.FEATURE));
+		entries.addAll(registries.lookupOrThrow(Registries.PLACED_FEATURE));
 	}
 
 	@Override

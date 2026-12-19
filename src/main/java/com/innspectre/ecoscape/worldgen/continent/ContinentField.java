@@ -1,7 +1,11 @@
 package com.innspectre.ecoscape.worldgen.continent;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.SplittableRandom;
+import java.util.concurrent.ConcurrentHashMap;
 
+import com.innspectre.ecoscape.worldgen.coast.CoastField;
 import com.innspectre.ecoscape.worldgen.period.WorldPeriod;
 
 /**
@@ -24,9 +28,18 @@ import com.innspectre.ecoscape.worldgen.period.WorldPeriod;
  *   does, centred near the origin). Empty cells become open ocean.</li>
  * </ul>
  *
+ * <h2>Mountain ranges</h2>
+ * Every continent gets one mountain range: a curved band (a quadratic Bézier 0.9–1.2 continent radii long, which is
+ * roughly 1000–1400 visible blocks on an 8192 world; half-width 170–270 blocks with ±35% noise, full strength out to
+ * 0.6 of it and gone at 1.6) through its interior, fading out towards the coast and over the last 15% at each end. {@link #mountains} gives its strength 0 … 1; it also lifts the landness, so the
+ * range sits on far-inland continentalness. The erosion function reads the strength and turns it into mountains.
+ *
  * <h2>Islands</h2>
  * A sparse lattice of small islands (radius 40–160 blocks) over the ocean, {@link Settings#islandChance()} per
- * 768-block cell.
+ * 768-block cell. In deep ocean a lattice island can instead be a special {@link IslandType}; each type is also
+ * guaranteed: so many per finite world (in the open ocean, as far from land as possible), so many per region of
+ * {@link #GUARANTEE_REGION_CELLS} × {@link #GUARANTEE_REGION_CELLS} continent cells in an infinite world.
+ * {@link #islandInfluence} gives a type's strength 0 … 1.
  *
  * <p>Everything wraps with {@link WorldPeriod}, exactly, for block coordinates (coordinates are wrapped as integers
  * first; distances use the nearest copy; lattices have a whole number of cells per period). Immutable and
@@ -59,7 +72,19 @@ public final class ContinentField {
 	}
 
 	/** A continent: a main circle plus lobes (offsets from the centre) that give it peninsulas and length. */
-	private record Site(double x, double z, double radius, double[] lobeDx, double[] lobeDz, double[] lobeRadius) {
+	private record Site(double x, double z, double radius, double[] lobeDx, double[] lobeDz, double[] lobeRadius,
+			Range range) {
+	}
+
+	/**
+	 * A mountain range: a quadratic Bézier from {@code a} through control point {@code c} to {@code b}, as offsets
+	 * from the continent centre, with {@link #RANGE_SEGMENTS} + 1 points precomputed.
+	 */
+	private record Range(double[] px, double[] pz, double halfWidth) {
+	}
+
+	/** A special island at a fixed place (guaranteed ones). */
+	public record SpecialIsland(IslandType type, double x, double z, double radius) {
 	}
 
 	/** Landness where no continent is near (open ocean). */
@@ -113,6 +138,39 @@ public final class ContinentField {
 	/** Blocks per landness unit around islands (steep shelves). */
 	private static final double ISLAND_SCALE = 60.0;
 
+	/** Mountain range geometry, as shares of the continent radius unless noted. */
+	private static final double RANGE_CENTRE_OFFSET = 0.12;
+	private static final double RANGE_MIN_HALF_LENGTH = 0.45;
+	private static final double RANGE_HALF_LENGTH_SPAN = 0.15;
+	private static final double RANGE_BEND = 0.2;
+	/** Half-width in blocks (before noise), and at most this share of the radius. */
+	private static final double RANGE_MIN_HALF_WIDTH = 170.0;
+	private static final double RANGE_HALF_WIDTH_SPAN = 100.0;
+	private static final double RANGE_MAX_HALF_WIDTH_SHARE = 0.3;
+	private static final double RANGE_WIDTH_NOISE = 0.35;
+	/** Full strength out to this share of the half-width, none from {@link #RANGE_OUTER}. */
+	private static final double RANGE_CORE = 0.6;
+	private static final double RANGE_OUTER = 1.6;
+	/** The ends fade over this share of the length. */
+	private static final double RANGE_END_FADE = 0.15;
+	/** Ranges fade out where the continent's own landness is below these (towards the coast). */
+	private static final double RANGE_INLAND_START = 0.1;
+	private static final double RANGE_INLAND_FULL = 0.6;
+	/** Landness added at full range strength (lifts the range onto far-inland continentalness). */
+	private static final double RANGE_LIFT = 1.2;
+	private static final int RANGE_SEGMENTS = 16;
+
+	/** Infinite worlds: special islands are guaranteed per square of this many continent cells. */
+	public static final int GUARANTEE_REGION_CELLS = 2;
+	private static final int GUARANTEE_CANDIDATES_FINITE = 2048;
+	private static final int GUARANTEE_CANDIDATES_REGION = 64;
+	/** Special islands keep this share of a region (or the world) away from its edges. */
+	private static final double GUARANTEE_MARGIN = 0.1;
+	/** Influence is full inside this share of the radius's falloff: 1 at the radius minus half of it. */
+	private static final double ISLAND_INFLUENCE_FALLOFF = 0.5;
+	/** Ordinary islands keep this much open water from a guaranteed special island. */
+	private static final double GUARANTEE_CLEARANCE = 150.0;
+
 	private static final double SPAWN_MARGIN = 0.6;
 	private static final double SPAWN_RADIUS = 1200.0;
 
@@ -145,7 +203,19 @@ public final class ContinentField {
 	private final PeriodicGradientNoise[] relief;
 	private final PeriodicGradientNoise[] gapNoise;
 	private final PeriodicGradientNoise islandWarp;
+	private final PeriodicGradientNoise[] rangeNoise;
 	private final double spawnBump;
+
+	/** Finite worlds: the guaranteed special islands. */
+	private final SpecialIsland[] guaranteed;
+	/** Infinite worlds: guaranteed special islands per region, as offsets from the region's corner. */
+	private final int regionsX;
+	private final int regionsZ;
+	private final double regionSizeX;
+	private final double regionSizeZ;
+	private final ConcurrentHashMap<Long, SpecialIsland[]> regionIslands = new ConcurrentHashMap<>();
+	/** Cliffs and beaches along the coasts of this world. */
+	private final CoastField coast;
 
 	public ContinentField(long seed, Settings settings, WorldPeriod period) {
 		this.seed = seed;
@@ -160,6 +230,8 @@ public final class ContinentField {
 		this.relief = octaves(seed ^ 0x2545F4914F6CDD1DL, period, 1000.0, 500.0);
 		this.gapNoise = octaves(seed ^ 0x9B05688C2B3E6C1FL, period, 900.0, 450.0, 225.0);
 		this.islandWarp = new PeriodicGradientNoise(seed ^ 0x5851F42D4C957F2DL, 120.0, period);
+		this.rangeNoise = octaves(seed ^ 0x14292967D5A0E4A1L, period, 600.0, 300.0);
+		this.coast = new CoastField(seed ^ 0x2F2D1C4B7A6E5D39L, period);
 
 		if (finite) {
 			this.sites = placeFiniteContinents();
@@ -191,8 +263,31 @@ public final class ContinentField {
 		this.islandCellSizeX = islandCellsX == 0 ? ISLAND_CELL : (double) period.x() / islandCellsX;
 		this.islandCellSizeZ = islandCellsZ == 0 ? ISLAND_CELL : (double) period.z() / islandCellsZ;
 
+		double regionSize = GUARANTEE_REGION_CELLS * settings.continentSpacing();
+		this.regionsX = period.cellsX(regionSize);
+		this.regionsZ = period.cellsZ(regionSize);
+		this.regionSizeX = regionsX == 0 ? regionSize : (double) period.x() / regionsX;
+		this.regionSizeZ = regionsZ == 0 ? regionSize : (double) period.z() / regionsZ;
+		this.guaranteed = finite ? placeGuaranteedFinite() : new SpecialIsland[0];
+
 		double atOrigin = landnessWithoutSpawn(0, 0);
 		this.spawnBump = Math.max(0.0, SPAWN_MARGIN - atOrigin);
+	}
+
+	/** Cliffs and beaches along this world's coasts. */
+	public CoastField coast() {
+		return coast;
+	}
+
+	/** Finite worlds: the guaranteed special islands (empty in an infinite world). */
+	public List<SpecialIsland> guaranteedIslands() {
+		return List.of(guaranteed);
+	}
+
+	/** Finite worlds: continent {@code k}'s centre {x, z} and radius (for tests and debugging). */
+	public double[] continent(int k) {
+		Site site = sites[k];
+		return new double[] {site.x(), site.z(), site.radius()};
 	}
 
 	/** The guaranteed width of ocean between two continents, in blocks. */
@@ -216,15 +311,40 @@ public final class ContinentField {
 		return t;
 	}
 
+	/** Mountain-range strength at {@code (x, z)}: 0 outside any range, 1 on its crest. */
+	public double mountains(int x, int z) {
+		Eval eval = new Eval(true);
+		continent(x, z, eval);
+		return eval.mountains;
+	}
+
 	private double landnessWithoutSpawn(int x, int z) {
+		double px = period.loopsX() ? Math.floorMod(x, period.x()) : x;
+		double pz = period.loopsZ() ? Math.floorMod(z, period.z()) : z;
+		double continent = continent(x, z, new Eval(true));
+		double island = settings.islandChance() > 0.0 ? islands(px, pz, x, z) : OPEN_OCEAN;
+		return Math.max(continent, island);
+	}
+
+	/** What a continent evaluation reports besides landness. */
+	private static final class Eval {
+		/** Clamp landness at {@link #OPEN_OCEAN} (off when ranking spots by how deep they are). */
+		final boolean clampOcean;
+		double mountains;
+
+		Eval(boolean clampOcean) {
+			this.clampOcean = clampOcean;
+		}
+	}
+
+	/** Landness from the continents alone (no islands, no spawn bump). */
+	private double continent(int x, int z, Eval eval) {
 		double px = period.loopsX() ? Math.floorMod(x, period.x()) : x;
 		double pz = period.loopsZ() ? Math.floorMod(z, period.z()) : z;
 		// Continents are measured at a warped point, so coastlines and the borders between continents curve.
 		double wx = px + domainWarp * fbm(domainWarpX, x, z);
 		double wz = pz + domainWarp * fbm(domainWarpZ, x, z);
-		double continent = finite ? finiteContinents(wx, wz, x, z) : latticeContinents(wx, wz, x, z);
-		double island = settings.islandChance() > 0.0 ? islands(px, pz, x, z) : OPEN_OCEAN;
-		return Math.max(continent, island);
+		return finite ? finiteContinents(wx, wz, x, z, eval) : latticeContinents(wx, wz, x, z, eval);
 	}
 
 	// ---- Continents ----
@@ -257,15 +377,15 @@ public final class ContinentField {
 		}
 	}
 
-	private double finiteContinents(double px, double pz, int x, int z) {
+	private double finiteContinents(double px, double pz, int x, int z, Eval eval) {
 		Nearest nearest = new Nearest();
 		for (Site site : sites) {
 			nearest.offer(nearestCopy(site.x() - px, period.x()), nearestCopy(site.z() - pz, period.z()), site);
 		}
-		return continentLandness(nearest, x, z);
+		return continentLandness(nearest, x, z, eval);
 	}
 
-	private double latticeContinents(double px, double pz, int x, int z) {
+	private double latticeContinents(double px, double pz, int x, int z, Eval eval) {
 		Nearest nearest = new Nearest();
 		int ci = (int) Math.floor(px / cellSizeX + 0.5);
 		int cj = (int) Math.floor(pz / cellSizeZ + 0.5);
@@ -288,7 +408,7 @@ public final class ContinentField {
 		if (nearest.d1 != Double.POSITIVE_INFINITY) {
 			nearest.site1 = latticeSite(nearestI, nearestJ);
 		}
-		return continentLandness(nearest, x, z);
+		return continentLandness(nearest, x, z, eval);
 	}
 
 	/** The centre of lattice cell {@code (i, j)}'s continent into {@code out}; false if the cell has none. */
@@ -309,7 +429,7 @@ public final class ContinentField {
 		return true;
 	}
 
-	private double continentLandness(Nearest nearest, int x, int z) {
+	private double continentLandness(Nearest nearest, int x, int z, Eval eval) {
 		if (nearest.d1 == Double.POSITIVE_INFINITY) {
 			return OPEN_OCEAN;
 		}
@@ -328,6 +448,13 @@ public final class ContinentField {
 		if (t > 0.0) {
 			t += RELIEF * fbm(relief, x, z) * Math.min(1.0, t / 1.5);
 		}
+		if (t > RANGE_INLAND_START) {
+			// The point relative to the centre is minus the site offset.
+			double strength = rangeStrength(site.range(), -nearest.dx1, -nearest.dz1, x, z)
+					* smoothstep((t - RANGE_INLAND_START) / (RANGE_INLAND_FULL - RANGE_INLAND_START));
+			eval.mountains = strength;
+			t += RANGE_LIFT * strength;
+		}
 		if (nearest.d2 != Double.POSITIVE_INFINITY) {
 			// Exact distance to the bisector between the two nearest centres.
 			double ex = nearest.dx2 - nearest.dx1;
@@ -336,10 +463,71 @@ public final class ContinentField {
 			if (between > 0.0) {
 				double toBisector = (nearest.d2 * nearest.d2 - nearest.d1 * nearest.d1) / (2.0 * between);
 				double ragged = GAP_RAGGEDNESS * 0.5 * (1.0 + Math.clamp(fbm(gapNoise, x, z), -1.0, 1.0));
-				t = Math.min(t, (toBisector - oceanGap / 2.0 - ragged) * GAP_SLOPE);
+				double limit = (toBisector - oceanGap / 2.0 - ragged) * GAP_SLOPE;
+				if (limit < t) {
+					// Cut by the border: the range fades with the land.
+					eval.mountains *= smoothstep(limit / RANGE_INLAND_FULL);
+					t = limit;
+				}
 			}
 		}
-		return Math.max(t, OPEN_OCEAN);
+		return eval.clampOcean ? Math.max(t, OPEN_OCEAN) : t;
+	}
+
+	/** Range strength 0 … 1 at offset {@code (ox, oz)} from the continent centre. */
+	private double rangeStrength(Range range, double ox, double oz, int x, int z) {
+		double[] px = range.px();
+		double[] pz = range.pz();
+		double best = Double.POSITIVE_INFINITY;
+		double bestU = 0.0;
+		for (int k = 0; k < RANGE_SEGMENTS; k++) {
+			double sx = px[k + 1] - px[k];
+			double sz = pz[k + 1] - pz[k];
+			double lengthSq = sx * sx + sz * sz;
+			double f = lengthSq == 0.0 ? 0.0 : Math.clamp(((ox - px[k]) * sx + (oz - pz[k]) * sz) / lengthSq, 0.0, 1.0);
+			double ex = ox - (px[k] + f * sx);
+			double ez = oz - (pz[k] + f * sz);
+			double d = ex * ex + ez * ez;
+			if (d < best) {
+				best = d;
+				bestU = (k + f) / RANGE_SEGMENTS;
+			}
+		}
+		double halfWidth = range.halfWidth() * (1.0 + RANGE_WIDTH_NOISE * fbm(rangeNoise, x, z));
+		double across = smoothstep((RANGE_OUTER - Math.sqrt(best) / halfWidth) / (RANGE_OUTER - RANGE_CORE));
+		double ends = smoothstep(Math.min(bestU, 1.0 - bestU) / RANGE_END_FADE);
+		return across * ends;
+	}
+
+	/** A range for a continent of this radius, from six rolls in {@code [0, 1)}. */
+	private static Range range(double radius, double[] rolls) {
+		double angle = 2.0 * Math.PI * rolls[0];
+		double offsetAngle = 2.0 * Math.PI * rolls[1];
+		double offset = RANGE_CENTRE_OFFSET * radius * rolls[2];
+		double mx = Math.cos(offsetAngle) * offset;
+		double mz = Math.sin(offsetAngle) * offset;
+		double halfLength = radius * (RANGE_MIN_HALF_LENGTH + RANGE_HALF_LENGTH_SPAN * rolls[3]);
+		double bend = RANGE_BEND * radius * (2.0 * rolls[4] - 1.0);
+		double halfWidth = Math.min(RANGE_MIN_HALF_WIDTH + RANGE_HALF_WIDTH_SPAN * rolls[5],
+				RANGE_MAX_HALF_WIDTH_SHARE * radius);
+		double ux = Math.cos(angle);
+		double uz = Math.sin(angle);
+		double ax = mx - ux * halfLength;
+		double az = mz - uz * halfLength;
+		double bx = mx + ux * halfLength;
+		double bz = mz + uz * halfLength;
+		// The curve's midpoint is (a + 2c + b) / 4, so a control point 2 × bend off the chord bends it by bend.
+		double cx = mx - uz * 2.0 * bend;
+		double cz = mz + ux * 2.0 * bend;
+		double[] px = new double[RANGE_SEGMENTS + 1];
+		double[] pz = new double[RANGE_SEGMENTS + 1];
+		for (int k = 0; k <= RANGE_SEGMENTS; k++) {
+			double u = (double) k / RANGE_SEGMENTS;
+			double v = 1.0 - u;
+			px[k] = v * v * ax + 2.0 * u * v * cx + u * u * bx;
+			pz[k] = v * v * az + 2.0 * u * v * cz + u * u * bz;
+		}
+		return new Range(px, pz, halfWidth);
 	}
 
 	/** The first continent on the origin, the rest as far from the others as the torus allows. */
@@ -392,7 +580,11 @@ public final class ContinentField {
 			for (int l = 0; l < LOBES; l++) {
 				lobe(radius, random.nextDouble(), random.nextDouble(), random.nextDouble(), dx, dz, r, l);
 			}
-			placed[k] = new Site(xs[k], zs[k], radius, dx, dz, r);
+			double[] rolls = new double[6];
+			for (int roll = 0; roll < rolls.length; roll++) {
+				rolls[roll] = random.nextDouble();
+			}
+			placed[k] = new Site(xs[k], zs[k], radius, dx, dz, r, range(radius, rolls));
 		}
 		return placed;
 	}
@@ -423,7 +615,11 @@ public final class ContinentField {
 			lobe(radius, unit(hash(seed, wi, wj, 20 + 3 * l)), unit(hash(seed, wi, wj, 21 + 3 * l)),
 					unit(hash(seed, wi, wj, 22 + 3 * l)), dx, dz, r, l);
 		}
-		return new Site(x, z, radius, dx, dz, r);
+		double[] rolls = new double[6];
+		for (int roll = 0; roll < rolls.length; roll++) {
+			rolls[roll] = unit(hash(seed, wi, wj, 40 + roll));
+		}
+		return new Site(x, z, radius, dx, dz, r, range(radius, rolls));
 	}
 
 	/** {@code radius}, shrunk if needed so the continent's reach stays clear of the border with its neighbour. */
@@ -456,6 +652,10 @@ public final class ContinentField {
 				}
 				double sx = (i + 0.25 + 0.5 * unit(hash(seed, wi, wj, 12))) * islandCellSizeX;
 				double sz = (j + 0.25 + 0.5 * unit(hash(seed, wi, wj, 13))) * islandCellSizeZ;
+				if (latticeType(wi, wj, sx, sz) != null || nearGuaranteed(sx, sz)) {
+					// A special island instead (see islandInfluence), or too close to a guaranteed one.
+					continue;
+				}
 				double radius = ISLAND_MIN_RADIUS + ISLAND_RADIUS_RANGE * unit(hash(seed, wi, wj, 14));
 				double dx = sx - px;
 				double dz = sz - pz;
@@ -466,7 +666,179 @@ public final class ContinentField {
 		return best;
 	}
 
+	// ---- Special islands ----
+
+	/**
+	 * How strongly a special island type shapes {@code (x, z)}: 1 over most of the island, falling to 0 at its
+	 * radius (with a warped outline).
+	 */
+	public double islandInfluence(IslandType type, int x, int z) {
+		double px = period.loopsX() ? Math.floorMod(x, period.x()) : x;
+		double pz = period.loopsZ() ? Math.floorMod(z, period.z()) : z;
+		double best = 0.0;
+		if (finite) {
+			for (SpecialIsland island : guaranteed) {
+				if (island.type() == type) {
+					best = Math.max(best, influence(island.radius(), nearestCopy(island.x() - px, period.x()),
+							nearestCopy(island.z() - pz, period.z()), x, z));
+				}
+			}
+		} else {
+			int ri = (int) Math.floor(px / regionSizeX);
+			int rj = (int) Math.floor(pz / regionSizeZ);
+			for (int j = rj - 1; j <= rj + 1; j++) {
+				for (int i = ri - 1; i <= ri + 1; i++) {
+					for (SpecialIsland island : regionIslands(i, j)) {
+						if (island.type() == type) {
+							best = Math.max(best, influence(island.radius(), i * regionSizeX + island.x() - px,
+									j * regionSizeZ + island.z() - pz, x, z));
+						}
+					}
+				}
+			}
+		}
+		if (settings.islandChance() > 0.0) {
+			int ci = (int) Math.floor(px / islandCellSizeX);
+			int cj = (int) Math.floor(pz / islandCellSizeZ);
+			for (int j = cj - 1; j <= cj + 1; j++) {
+				for (int i = ci - 1; i <= ci + 1; i++) {
+					int wi = WorldPeriod.wrapCell(i, islandCellsX);
+					int wj = WorldPeriod.wrapCell(j, islandCellsZ);
+					if (unit(hash(seed, wi, wj, 11)) >= settings.islandChance()) {
+						continue;
+					}
+					double sx = (i + 0.25 + 0.5 * unit(hash(seed, wi, wj, 12))) * islandCellSizeX;
+					double sz = (j + 0.25 + 0.5 * unit(hash(seed, wi, wj, 13))) * islandCellSizeZ;
+					if (latticeType(wi, wj, sx, sz) == type) {
+						best = Math.max(best, influence(type.radius(unit(hash(seed, wi, wj, 14))), sx - px, sz - pz,
+								x, z));
+					}
+				}
+			}
+		}
+		return best;
+	}
+
+	/** Whether an ordinary island centred here would overlap a guaranteed special island. */
+	private boolean nearGuaranteed(double sx, double sz) {
+		double margin = ISLAND_MIN_RADIUS + ISLAND_RADIUS_RANGE + GUARANTEE_CLEARANCE;
+		if (finite) {
+			for (SpecialIsland island : guaranteed) {
+				if (Math.hypot(nearestCopy(island.x() - sx, period.x()), nearestCopy(island.z() - sz, period.z()))
+						< island.radius() + margin) {
+					return true;
+				}
+			}
+			return false;
+		}
+		int ri = (int) Math.floor(sx / regionSizeX);
+		int rj = (int) Math.floor(sz / regionSizeZ);
+		for (int j = rj - 1; j <= rj + 1; j++) {
+			for (int i = ri - 1; i <= ri + 1; i++) {
+				for (SpecialIsland island : regionIslands(i, j)) {
+					if (Math.hypot(i * regionSizeX + island.x() - sx, j * regionSizeZ + island.z() - sz)
+							< island.radius() + margin) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	private double influence(double radius, double dx, double dz, int x, int z) {
+		double distorted = Math.sqrt(dx * dx + dz * dz) + ISLAND_WARP * radius * islandWarp.sample(x, z);
+		return smoothstep((radius - distorted) / (ISLAND_INFLUENCE_FALLOFF * radius));
+	}
+
+	/**
+	 * The special type of the lattice island in cell {@code (wi, wj)} centred at {@code (sx, sz)}, or {@code null}
+	 * for an ordinary island. The cheap roll comes first; only a hit pays for the deep-ocean check.
+	 */
+	private IslandType latticeType(int wi, int wj, double sx, double sz) {
+		double roll = unit(hash(seed, wi, wj, 15));
+		for (IslandType type : IslandType.values()) {
+			if (roll < type.latticeChance()) {
+				return isDeepOcean(sx, sz) ? type : null;
+			}
+			roll -= type.latticeChance();
+		}
+		return null;
+	}
+
+	private boolean isDeepOcean(double x, double z) {
+		return continent((int) Math.floor(x), (int) Math.floor(z), new Eval(true)) <= IslandType.DEEP_OCEAN_LANDNESS;
+	}
+
+	/** The deepest of {@code count} candidates (unclamped continent landness), or {@code null} if none is deep. */
+	private double[] deepestSpot(double minX, double minZ, double sizeX, double sizeZ, int count,
+			SplittableRandom random, List<SpecialIsland> avoid) {
+		double[] best = null;
+		double bestScore = IslandType.DEEP_OCEAN_LANDNESS;
+		for (int c = 0; c < count; c++) {
+			double x = minX + sizeX * (GUARANTEE_MARGIN + (1.0 - 2.0 * GUARANTEE_MARGIN) * random.nextDouble());
+			double z = minZ + sizeZ * (GUARANTEE_MARGIN + (1.0 - 2.0 * GUARANTEE_MARGIN) * random.nextDouble());
+			double score = continent((int) Math.floor(x), (int) Math.floor(z), new Eval(false));
+			for (SpecialIsland other : avoid) {
+				// Keep guaranteed islands apart: a near one counts as land.
+				double d = Math.hypot(nearestCopy(other.x() - x, period.x()), nearestCopy(other.z() - z, period.z()));
+				score = Math.max(score, 3.0 - d / 1000.0);
+			}
+			if (score < bestScore) {
+				bestScore = score;
+				best = new double[] {x, z};
+			}
+		}
+		return best;
+	}
+
+	private SpecialIsland[] placeGuaranteedFinite() {
+		SplittableRandom random = new SplittableRandom(seed ^ 0x510E527FADE682D1L);
+		List<SpecialIsland> placed = new ArrayList<>();
+		for (IslandType type : IslandType.values()) {
+			for (int n = 0; n < type.guaranteedFinite(); n++) {
+				double[] spot = deepestSpot(0.0, 0.0, period.x(), period.z(), GUARANTEE_CANDIDATES_FINITE, random,
+						placed);
+				if (spot != null) {
+					placed.add(new SpecialIsland(type, spot[0], spot[1], type.radius(random.nextDouble())));
+				}
+			}
+		}
+		return placed.toArray(SpecialIsland[]::new);
+	}
+
+	/** Infinite worlds: region {@code (i, j)}'s guaranteed islands, positions relative to the region's corner. */
+	private SpecialIsland[] regionIslands(int i, int j) {
+		int wi = WorldPeriod.wrapCell(i, regionsX);
+		int wj = WorldPeriod.wrapCell(j, regionsZ);
+		long key = ((long) wi << 32) | (wj & 0xFFFFFFFFL);
+		return regionIslands.computeIfAbsent(key, k -> {
+			SplittableRandom random = new SplittableRandom(hash(seed, wi, wj, 60));
+			double minX = wi * regionSizeX;
+			double minZ = wj * regionSizeZ;
+			List<SpecialIsland> placed = new ArrayList<>();
+			List<SpecialIsland> absolute = new ArrayList<>();
+			for (IslandType type : IslandType.values()) {
+				for (int n = 0; n < type.guaranteedPerRegion(); n++) {
+					double[] spot = deepestSpot(minX, minZ, regionSizeX, regionSizeZ, GUARANTEE_CANDIDATES_REGION,
+							random, absolute);
+					if (spot != null) {
+						double radius = type.radius(random.nextDouble());
+						absolute.add(new SpecialIsland(type, spot[0], spot[1], radius));
+						placed.add(new SpecialIsland(type, spot[0] - minX, spot[1] - minZ, radius));
+					}
+				}
+			}
+			return placed.toArray(SpecialIsland[]::new);
+		});
+	}
+
 	// ---- Helpers ----
+
+	private static double smoothstep(double t) {
+		double f = Math.clamp(t, 0.0, 1.0);
+		return f * f * (3.0 - 2.0 * f);
+	}
 
 	private static PeriodicGradientNoise[] octaves(long seed, WorldPeriod period, double... cellSizes) {
 		PeriodicGradientNoise[] noises = new PeriodicGradientNoise[cellSizes.length];

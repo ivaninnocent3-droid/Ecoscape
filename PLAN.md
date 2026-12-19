@@ -101,17 +101,44 @@ The map is made of **continents with wide oceans between them, plus small island
 3. **Ocean between continents**: landness is also limited by the distance to the bisector between the nearest two continents. The limit is `ocean_gap` (default 1200 blocks) plus a ragged noise margin of up to 700, so borders never show straight cuts.
    - In a small finite world the gap shrinks to at most 30% of the distance between the closest two continents, so all of them still fit.
 4. **Islands**: a 768-block lattice. Each cell holds an island with chance `island_chance` (default 0.12), radius 40–160, warped outline. Islands are evaluated without the domain warp and can appear anywhere, also between continents.
-5. **Spawn**: if the origin isn't already land, a smooth bump (radius ≈ 1200 blocks, wrapping through the seam) raises it to landness 0.6. The origin continent makes this rare.
-6. **Coastline detail**: `detail_strength` (default 0.25) × the vanilla noise `ecoscape:continent_detail` (wrapped by Exotic Worlds; also the period probe).
-7. **Profile** (`ContinentalnessProfile`): landness → vanilla continentalness.
+   - **Special island types** (`IslandType`, built 2026-12-18). Mushroom is the only type for now; more will be added later.
+     - **Random ones:** a lattice island whose centre lies in deep ocean (continent landness ≤ -2) becomes a special type with that type's chance (mushroom 4%). The cheap roll comes first; only a hit pays for the deep-ocean check.
+     - **Guaranteed ones:** each type sets a count per finite world (mushroom 1) and per region of an infinite world (mushroom 1 per 2 × 2 continent cells, i.e. 16384 blocks square; cached per region). Each is placed at the deepest of 2048 (finite) or 64 (region) seeded candidates, away from the edges and from other guaranteed islands. Ordinary islands keep 150 blocks of open water from them.
+     - **Size:** radius 130–240 blocks.
+     - **Effect:** `islandInfluence(type, x, z)` gives 0…1 (1 inside, falling to 0 over the outer half of the radius, warped). The continent map pulls continentalness towards -1.2 by that amount, which puts the island in vanilla's mushroom band: land from about -1.09, mushroom-fields biome below -1.05.
+     - **Adding a type:** a constant in `IslandType` plus its effect where the influence is read.
+5. **Mountain ranges** (built 2026-12-18): every continent gets one, so mountains are guaranteed.
+   - **Shape:** a curved band (quadratic Bézier) through the interior, 0.9–1.2 continent radii long (roughly 1000–1400 visible blocks on an 8192 world). Half-width 170–270 blocks with ±35% noise; full strength out to 0.6 of the half-width, gone at 1.6.
+   - **Fading:** it fades over the last 15% at each end, and towards the coast (from landness 0.6 down to 0.1). It is also cut where the ocean gap cuts the land.
+   - **Effect:** `mountains(x, z)` gives its strength. It lifts landness by up to 1.2, so the range sits on far-inland continentalness, and `ecoscape:terrain_erosion` (below) turns it into low erosion.
+   - **Size:** previewed at 10–13% of the land on an 8192 torus.
+6. **Spawn**: if the origin isn't already land, a smooth bump (radius ≈ 1200 blocks, wrapping through the seam) raises it to landness 0.6. The origin continent makes this rare.
+7. **Coastline detail**: `detail_strength` (default 0.25) × the vanilla noise `ecoscape:continent_detail` (wrapped by Exotic Worlds; also the period probe).
+8. **Profile** (`ContinentalnessProfile`): landness → vanilla continentalness.
    - The coastline at landness 0 is -0.11.
    - Ocean runs to -0.455 at -0.45, and deep ocean to -1.04 at -2.8, which is also the floor.
    - Inland: near 0.03 at 0.12, mid to 0.3 at 1.0, far 0.8 at 2.2 and 1.0 at 3.5.
-   - **No mushroom fields**: continentalness never drops below -1.04. They could come back later as a rare island type.
+   - The profile never drops below -1.04, so open oceans don't fill with mushroom fields. Mushroom islands now come only from the special island type above (down to -1.2).
 
 All lattices have whole cells per period, and coordinates are wrapped as integers, so values repeat **exactly** on looping axes.
 
-`ecoscape:overworld` noise settings are vanilla's overworld built by vanilla's own `NoiseRouterData.registerTerrainNoises` with this continents function, under `ecoscape:overworld/*` names. The generated JSON was checked to be identical to vanilla's apart from those names, so vanilla's terrain splines, erosion, caves, aquifers and biomes all work on top of the new continents.
+### Terrain (built 2026-12-18)
+
+`ecoscape:overworld` noise settings are vanilla's overworld with Ecoscape's own functions under `ecoscape:overworld/*`. Vanilla's terrain splines, caves, aquifers and biome table still work on top.
+
+`EcoscapeRouterFunctions.registerTerrain` is vanilla's `registerTerrainNoises` rebuilt line for line, with these changes:
+
+- **Erosion:** `ecoscape:overworld/erosion` = `ecoscape:terrain_erosion` (`TerrainErosionFunction`).
+  - **Flatter:** vanilla's erosion noise becomes `clamp(0.8 e + 0.2)`. Mountain erosion (below -0.375) only remains where the noise is below about -0.72, so hills and mountains outside ranges cover roughly a third of vanilla's area.
+  - **Ranges:** the continent map's range strength pulls erosion to -0.85. It finds the continent field by unwrapping the compiled `continents` reference (vanilla's `CachingDensitySampler`), so it never holds a second copy of the settings.
+  - **Why -0.85:** checked offline against vanilla's offset spline, -0.85 on far-inland continentalness keeps even valleys at y 90–105 and lets peaks reach y 250 before jaggedness.
+  - **Datapack fields:** `flatten_scale`, `flatten_bias` and `range_erosion` are optional.
+- **Ridges:** `ecoscape:overworld/ridges` and `ridges_folded` are vanilla's ridge noise. The router uses them, so biome weirdness matches the terrain.
+- **Scale:** erosion, ridges and the jagged-peaks noise are 1.25× wider than vanilla (xz scale 0.2 and 1200). Terrain above sea level is 1.15× taller: `ecoscape:overworld/height` is vanilla's offset spline alone, and offset = -0.50375 + height + 0.15 × max(height, 0). Peaks rise from about y 250 to about y 280, under the 320 limit.
+- **Unchanged:** temperature and vegetation are still vanilla's (milestone 3).
+- **Map:** `/ecoscape map` shades mountainous land (erosion below -0.375) grey to white. Mushroom islands show purple.
+
+Periodicity: the erosion and ridge noises are vanilla `minecraft:noise` functions, which Exotic Worlds wraps. The range and island fields are periodic like the rest of `ContinentField`. Check `periodicity_ok` in the log in-game.
 
 Tuning without code: `land_fraction` (default 0.25), `finite_continents`, `continent_spacing`, `continent_chance`, `island_chance`, `ocean_gap` and `detail_strength` are optional fields of `data/ecoscape/worldgen/density_function/overworld/continents.json`, so a datapack can override them.
 
@@ -122,7 +149,7 @@ Cost per column (cached with vanilla's `cache`):
 
 There is no calibration pass: the land share comes from the radii (about 17–21% land on an 8192 torus and 12–19% infinite, before the detail noise).
 
-Tests (`ContinentFieldTest`):
+Tests (`ContinentFieldTest`, 13):
 - exact periodicity of the noise and the field;
 - continuity across the seam;
 - finite worlds: exactly 3 continents (flood fill with wrap, at least 1% of the lap each) on 4096, 8192 and 16384 laps over 12 seeds, each, with the ocean gap between them;
@@ -130,7 +157,98 @@ Tests (`ContinentFieldTest`):
 - infinite worlds: many separate continents, the gap between them and a sensible land share;
 - spawn on land for 40 seeds;
 - determinism;
-- monotone profile with no mushroom band.
+- monotone profile with no mushroom band;
+- mountain strength and island influence repeat exactly over the period;
+- every finite continent has a range (peak ≥ 0.95, at least 250 000 blocks² at strength ≥ 0.7; 48 continents measured: min 343k, median 820k before the final narrowing), at least 95% of it on land;
+- one guaranteed mushroom island per finite world (laps 4096, 8192 and 16384, 12 seeds), in deep ocean, with full influence at its centre;
+- a mushroom island in every infinite region checked.
+
+### Coast cliffs (built 2026-12-19, not tested in-game)
+
+The user rejected built structures. Cliffs are made from **cliff styles**: recipes written as numbers in JSON, plus a block-detail pass that adds slabs, stairs, lips and rubble.
+
+**Where cliffs go.** `worldgen/coast/CoastField.cliffness(x,z)` is a noise at 1200/500 blocks, which makes cliffs on about 45% of coasts; the rest stay gentle or beach. `styles(x,z)` picks a style per jittered 1000-block cell from the weighted styles and blends neighbouring cells over 80 blocks. `CoastField` belongs to `ContinentField` (`coast()`), so it is periodic.
+
+**Shape** (`density/CoastCliffFunction`, `ecoscape:coast_cliffs`, which wraps `overworld/base_density` as `final_density`):
+- It runs only on columns near the coast (landness -0.6…1.0, cliffness ≥ 0.02) and skips mushroom islands.
+- Distance to the coastline is estimated from the continentalness gradient (probes at +4 x and +4 z).
+- Seaward of the face it carves open down to about sea−4. Landward it fills rock up to the cliff top, which falls back to the normal terrain over `4.5·height + 16` blocks.
+- Strength fades with cliffness and close to the coastline.
+- There is a per-column plan cache (thread-local, 1024 slots).
+
+**Face** (`CoastField.Column`):
+- height between min and max;
+- lean (`steepness`);
+- `roughness` noise;
+- an undercut bell near the waterline;
+- `ledges` × `ledge_depth`;
+- layer recesses: soft layers (low `hardness`) are cut back;
+- sea `caves`;
+- the top shape (SHARP / ROUNDED / CRUMBLING).
+
+Rock types shape it:
+- **sedimentary:** flat or gently folded beds (1.5-block fold), and soft beds recess;
+- **igneous:** vertical `jointing`, plus `columns` for basalt-column faces (quantised to 2 blocks);
+- **metamorphic:** beds tilted by `dip` degrees and folded.
+
+The layers start 8 blocks below sea level and repeat.
+
+**Blocks** (`RockDetail`, feature `ecoscape:rock_detail`, RAW_GENERATION in every overworld biome; does nothing outside Ecoscape worlds; writes only inside its own chunk):
+- On coastal cliff columns (cliffness ≥ 0.25, water within 14):
+  - exposed base rock (stone, granite, diorite, andesite, tuff, deepslate) and the block behind it are recoloured to the layer block;
+  - sand on cliff tops becomes grass/dirt;
+  - step edges get stairs facing a single solid neighbour, otherwise slabs (waterlogged in water);
+  - overhang lips are added above sea+2;
+  - rubble is added at the foot.
+- **Mountains and other rocky ground:** only the step slabs/stairs (`INLAND_DETAIL`).
+- Rocks without their own slab or stairs use a family stand-in (`RockBlocks.FAMILY`):
+  - calcite → polished diorite;
+  - deepslate → cobbled deepslate;
+  - basalt → polished deepslate;
+  - packed mud → mud brick;
+  - dripstone → tuff.
+
+**Built-in styles** (`CliffStyles.DEFAULTS`):
+- `ecoscape:chalk`: sedimentary; calcite/diorite; rounded top.
+- `ecoscape:layered_sandstone`: sedimentary.
+- `ecoscape:banded_mudstone`: sedimentary; tuff/stone/packed mud/andesite; crumbling top.
+- `ecoscape:granite_headland`: igneous; jointing 0.7.
+- `ecoscape:basalt_columns`: igneous; smooth basalt; columns.
+- `ecoscape:slate`: metamorphic; dip 35°.
+
+**Datapack format:** `data/<namespace>/ecoscape/cliff_styles/<name>.json`. The style id is the file id, and a file with an existing id replaces that style. `{"disabled": true}` removes a style. Changes apply on `/reload`. Every field except `layers` is optional:
+
+```json
+{
+  "rock": "sedimentary",          // sedimentary | igneous | metamorphic
+  "weight": 1,                    // 0–1000, share among styles
+  "min_height": 12, "max_height": 24,   // blocks above sea, 4–80
+  "steepness": 0.85,              // 0–1, 1 = vertical
+  "ledges": 2, "ledge_depth": 1.5,
+  "undercut": 2.0,                // blocks cut in at the waterline
+  "caves": 0.2, "roughness": 0.3, // 0–1
+  "layers": [ {"block": "minecraft:sandstone", "thickness": 3, "hardness": 0.8},
+              {"block": "minecraft:smooth_sandstone", "thickness": 1, "hardness": 0.4} ],
+  "dip": 0.0,                     // degrees, metamorphic tilt
+  "jointing": 0.0, "columns": false,     // igneous
+  "top": "sharp",                 // sharp | rounded | crumbling
+  "detail": {"slabs": 0.5, "stairs": 0.4, "lips": 0.3, "rubble": 0.5}
+}
+```
+
+(The `//` comments only explain the fields: leave them out of real files.)
+
+**Preview:** `/ecoscape cliff` lists the styles. `/ecoscape cliff <style>` builds an 80-block strip in front of the player with sea level at their feet, using the same shape code and detail pass, so edit the JSON, `/reload`, rebuild. The strip is real blocks: use a creative test world.
+
+**Not done (discuss first):** stacks, stumps and arches; the shallow shelf; rock lines and pools; matching beach/stony-shore biomes to cliffness. Offline cross-sections could not be drawn (the block classes need the Fabric loader), so the shapes are tuned by reasoning only.
+
+In-game tests:
+1. Coasts alternate between gentle shores and cliffs of about 12–30 blocks.
+2. Strata colours follow the style, and the styles blend at cell borders.
+3. There are no floating rock slivers and no chunk-edge seams in the detail pass.
+4. Mountain steps get slabs and stairs.
+5. Datapack override + `/reload` + `/ecoscape cliff`.
+6. Worldgen speed is acceptable.
 
 ### Later milestones
 
@@ -144,6 +262,35 @@ Tests (`ContinentFieldTest`):
 | 5 | Biome and structure variety per continent | Make sure each continent has a spread of climates and key structures. New biomes through Biolith (Exotic Worlds has Biolith compat). |
 | 6 | Coastal landforms | Giant's-Causeway-style basalt columns and similar placed landforms. |
 | 7 | Exploration progression | Locked continents, Nether Star shrine, Worldseeker Compass, frontier currents/wind. **Undecided** whether this lives in Ecoscape or its own mod. |
+
+### Ideas under discussion (from the user, 2026-12-18)
+
+Not decided or scheduled yet. Discuss each before building it.
+
+1. **Rare island types, some of them guaranteed.** *System built 2026-12-18, mushroom only (guaranteed). Other types later, user to choose.*
+   - *Notes:* the island lattice already exists, so types would be a per-island roll. Candidates: mushroom island (vanilla's mushroom band, continentalness below -1.05), volcanic, basalt columns, atoll ring, archipelago cluster, sea-stack island.
+   - *Guarantees:* finite worlds could place guaranteed islands the way continent sites are placed (far from land). Infinite worlds would need a per-region guarantee.
+   - *Biomes:* any type with its own biomes needs Biolith or our own biome choice.
+2. **Coastline generation and realism.**
+   - *Direction settled (2026-12-18). Design approach chosen:*
+     - **Cliff recipes:** numbers in JSON (datapack-overridable), not built structures and not drawn images. The user ruled out in-game building.
+     - **Block detail:** the user wants it more complex than plain stone, with slabs, stairs and similar where suitable. That needs a block-detail pass after the terrain, because the terrain shape itself only makes full blocks.
+     - **Preview:** a dev command to rebuild a test strip of coast after `/reload`.
+     - *Built 2026-12-19 (cliffs, styles, detail pass, preview): see "Coast cliffs" above. The rest of this item is still open.*
+   - **More beaches** where land meets the sea smoothly, and **cliffs** elsewhere, more detailed and realistic.
+     - *Notes:* a "cliffiness" field along the coast. Gentle coasts get a wide, flat transition; steep coasts get a sharp continentalness step plus a cliff-face density with ledges or strata and undercuts.
+     - *Biomes:* vanilla already picks beach for high-erosion coasts and stony shore for low-erosion ones. Driving erosion from the same field would keep shape and biome in agreement.
+   - **Geological formations: stacks, stumps, arches and similar.**
+     - *Notes:* stacks and stumps can be simple column shapes in the density function in shallow water off cliff coasts, which is chunk-safe. Arches need a 3D shape carved through a headland: harder, but also density-based.
+   - **Relatively shallow water before the continental shelf.**
+     - *Notes:* a shelf plateau in the continentalness profile, held shallow out to a shelf width, then a steep drop. Overlaps milestone 2.
+   - **Rock lines and rock pools in shallow areas.**
+     - *Notes:* rock lines (reef ridges, skerries) could be terrain shape. Rock pools are small decoration. Minecraft has no tides, so pools would sit on rocky shore platforms. Which mod owns the decoration is still open (Ecohaven decorates any terrain).
+3. **Terrain: fewer hilly areas, but guaranteed mountains somewhere on the map.** *Built 2026-12-18 (one range per continent; flatter erosion elsewhere).*
+   - *Notes:* bias erosion toward flatter terrain in general.
+   - *Mountains:* add deliberate mountain ranges as a field (a ridge line through a continent, lowering erosion and raising the peaks-and-valleys value), with at least one guaranteed. Fits milestone 2's per-continent character.
+4. **Realistic terrain, but not too large in scale.**
+   - *Settled:* not oversized, but slightly larger than vanilla. Done as 1.25× horizontal and 1.15× vertical (see Terrain).
 
 ## Rules for the code
 

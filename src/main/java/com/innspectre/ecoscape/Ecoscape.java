@@ -1,6 +1,12 @@
 package com.innspectre.ecoscape;
 
+import com.innspectre.ecoscape.worldgen.coast.CliffStyles;
+import com.innspectre.ecoscape.worldgen.coast.RockDetailFeature;
+
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.biome.v1.BiomeModifications;
+import net.fabricmc.fabric.api.biome.v1.BiomeSelectors;
+import net.minecraft.world.level.levelgen.GenerationStep;
 import net.fabricmc.loader.api.FabricLoader;
 
 import net.minecraft.resources.Identifier;
@@ -27,6 +33,10 @@ public class Ecoscape implements ModInitializer {
 	@Override
 	public void onInitialize() {
 		EcoscapeDensityFunctions.register();
+		CliffStyles.registerReloader();
+		// Rock detail in every overworld biome; it does nothing outside Ecoscape worlds.
+		BiomeModifications.addFeature(BiomeSelectors.foundInOverworld(), GenerationStep.Decoration.RAW_GENERATION,
+				RockDetailFeature.PLACED_FEATURE_KEY);
 		EcoscapeCommands.register();
 
 		if (FabricLoader.getInstance().isModLoaded(EXOTIC_WORLDS_ID)) {

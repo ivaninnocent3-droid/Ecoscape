@@ -115,6 +115,105 @@ class ContinentFieldTest {
 	}
 
 	@Test
+	void mountainsAndIslandInfluenceRepeatExactly() {
+		for (long seed = 0; seed < 4; seed++) {
+			ContinentField field = new ContinentField(seed, SETTINGS, TORUS);
+			SplittableRandom random = new SplittableRandom(seed + 100);
+			for (int n = 0; n < 1000; n++) {
+				int x = random.nextInt(-50_000, 50_000);
+				int z = random.nextInt(-50_000, 50_000);
+				double mountains = field.mountains(x, z);
+				assertEquals(mountains, field.mountains(x + LAP, z), 0.0);
+				assertEquals(mountains, field.mountains(x, z - 3 * LAP), 0.0);
+				double mushroom = field.islandInfluence(IslandType.MUSHROOM, x, z);
+				assertEquals(mushroom, field.islandInfluence(IslandType.MUSHROOM, x - LAP, z), 0.0);
+				assertEquals(mushroom, field.islandInfluence(IslandType.MUSHROOM, x, z + 2 * LAP), 0.0);
+			}
+		}
+	}
+
+	@Test
+	void everyFiniteContinentHasAMountainRangeOnLand() {
+		for (int lap : new int[] {8192, 16384}) {
+			WorldPeriod torus = new WorldPeriod(lap, lap);
+			for (long seed = 0; seed < 8; seed++) {
+				ContinentField field = new ContinentField(seed, SETTINGS, torus);
+				for (int k = 0; k < field.finiteContinentCount(); k++) {
+					double[] continent = field.continent(k);
+					int reach = (int) (1.3 * continent[2]);
+					int step = 48;
+					double peak = 0.0;
+					long strongArea = 0;
+					int strong = 0;
+					int strongOnLand = 0;
+					for (int dz = -reach; dz <= reach; dz += step) {
+						for (int dx = -reach; dx <= reach; dx += step) {
+							int x = (int) continent[0] + dx;
+							int z = (int) continent[1] + dz;
+							double m = field.mountains(x, z);
+							peak = Math.max(peak, m);
+							if (m >= 0.7) {
+								strongArea += (long) step * step;
+							}
+							if (m >= 0.5) {
+								strong++;
+								if (field.landness(x, z) > 0.0) {
+									strongOnLand++;
+								}
+							}
+						}
+					}
+					String where = "lap " + lap + ", seed " + seed + ", continent " + k;
+					assertTrue(peak >= 0.95, where + ": range peaks at only " + peak);
+					assertTrue(strongArea >= 250_000, where + ": strong range area only " + strongArea + " blocks²");
+					assertTrue(strongOnLand >= 0.95 * strong, where + ": " + (strong - strongOnLand) + " of " + strong
+							+ " range samples at sea");
+				}
+			}
+		}
+	}
+
+	@Test
+	void finiteWorldsHaveAGuaranteedMushroomIslandInDeepOcean() {
+		for (int lap : new int[] {8192, 4096, 16384}) {
+			WorldPeriod torus = new WorldPeriod(lap, lap);
+			for (long seed = 0; seed < 12; seed++) {
+				ContinentField field = new ContinentField(seed, SETTINGS, torus);
+				List<ContinentField.SpecialIsland> mushrooms = field.guaranteedIslands().stream()
+						.filter(island -> island.type() == IslandType.MUSHROOM).toList();
+				String where = "lap " + lap + ", seed " + seed;
+				assertEquals(1, mushrooms.size(), where + ": guaranteed mushroom islands");
+				ContinentField.SpecialIsland island = mushrooms.getFirst();
+				int x = (int) island.x();
+				int z = (int) island.z();
+				assertEquals(1.0, field.islandInfluence(IslandType.MUSHROOM, x, z), 1.0E-9, where);
+				assertTrue(field.landness(x, z) <= IslandType.DEEP_OCEAN_LANDNESS,
+						where + ": landness " + field.landness(x, z) + " under the mushroom island");
+				int ring = (int) (island.radius() * 1.6);
+				assertTrue(field.islandInfluence(IslandType.MUSHROOM, x + ring, z) < 1.0, where + ": no edge");
+			}
+		}
+	}
+
+	@Test
+	void infiniteWorldsHaveAMushroomIslandInEveryRegion() {
+		double region = ContinentField.GUARANTEE_REGION_CELLS * SETTINGS.continentSpacing();
+		for (long seed = 0; seed < 3; seed++) {
+			ContinentField field = new ContinentField(seed, SETTINGS, WorldPeriod.NONE);
+			for (int[] r : new int[][] {{0, 0}, {1, 0}, {-1, 2}, {3, -2}}) {
+				boolean found = false;
+				for (int z = 0; z < region && !found; z += 64) {
+					for (int x = 0; x < region && !found; x += 64) {
+						found = field.islandInfluence(IslandType.MUSHROOM, (int) (r[0] * region) + x,
+								(int) (r[1] * region) + z) >= 0.9;
+					}
+				}
+				assertTrue(found, "seed " + seed + ": no mushroom island in region " + r[0] + ", " + r[1]);
+			}
+		}
+	}
+
+	@Test
 	void spawnIsAlwaysOnLand() {
 		for (long seed = 0; seed < 40; seed++) {
 			assertTrue(new ContinentField(seed, SETTINGS, TORUS).landness(0, 0) >= 0.6 - 1.0E-9);

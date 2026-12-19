@@ -25,7 +25,8 @@ import net.minecraft.world.level.levelgen.synth.NormalNoise;
 /**
  * {@code ecoscape:overworld} noise settings: vanilla's overworld settings (the same as vanilla's private
  * {@code NoiseGeneratorSettings.overworld}) with Ecoscape's router functions
- * ({@link EcoscapeRouterFunctions#OVERWORLD_FUNCTIONS}). Written by datagen.
+ * ({@link EcoscapeRouterFunctions#OVERWORLD_FUNCTIONS}) and ridges ({@link EcoscapeRouterFunctions#RIDGES}).
+ * Written by datagen.
  */
 public final class EcoscapeNoiseSettings {
 	public static final ResourceKey<NoiseGeneratorSettings> OVERWORLD =
@@ -40,10 +41,14 @@ public final class EcoscapeNoiseSettings {
 		HolderGetter<NormalNoise> noises = context.lookup(Registries.NOISE);
 		OverworldFunctionSet<ResourceKey<DensityFunction>> names = EcoscapeRouterFunctions.OVERWORLD_FUNCTIONS;
 
-		Holder<DensityFunction> weirdness = functions.getOrThrow(NoiseRouterData.RIDGES);
+		Holder<DensityFunction> weirdness = functions.getOrThrow(EcoscapeRouterFunctions.RIDGES);
 		List<SpawnTargetPoint> spawnTarget = new OverworldBiomeBuilder()
 				.spawnTarget(names.map(functions::getOrThrow), weirdness);
-		NoiseRouter router = NoiseRouterData.overworld(functions, names);
+		// Vanilla's NoiseRouterData.overworld, but with Ecoscape's ridges (biome weirdness matches the terrain).
+		OverworldFunctionSet<DensityFunction> set = names.map(key -> NoiseRouterData.getFunction(functions, key));
+		NoiseRouter router = new NoiseRouter(set.temperature(), set.vegetation(), set.continents(), set.erosion(),
+				set.depth(), NoiseRouterData.getFunction(functions, EcoscapeRouterFunctions.RIDGES),
+				set.chunkSurfaceLevel(), set.finalDensity());
 
 		context.register(OVERWORLD, new NoiseGeneratorSettings(
 				OVERWORLD_NOISE,

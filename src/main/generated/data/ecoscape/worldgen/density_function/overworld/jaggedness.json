@@ -20,13 +20,13 @@
             "derivative": 0.0,
             "location": 0.03,
             "value": {
-              "coordinate": "minecraft:overworld/erosion",
+              "coordinate": "ecoscape:overworld/erosion",
               "points": [
                 {
                   "derivative": 0.0,
                   "location": -1.0,
                   "value": {
-                    "coordinate": "minecraft:overworld/ridges_folded",
+                    "coordinate": "ecoscape:overworld/ridges_folded",
                     "points": [
                       {
                         "derivative": 0.0,
@@ -42,7 +42,7 @@
                         "derivative": 0.0,
                         "location": 1.0,
                         "value": {
-                          "coordinate": "minecraft:overworld/ridges",
+                          "coordinate": "ecoscape:overworld/ridges",
                           "points": [
                             {
                               "derivative": 0.0,
@@ -64,7 +64,7 @@
                   "derivative": 0.0,
                   "location": -0.78,
                   "value": {
-                    "coordinate": "minecraft:overworld/ridges_folded",
+                    "coordinate": "ecoscape:overworld/ridges_folded",
                     "points": [
                       {
                         "derivative": 0.0,
@@ -80,7 +80,7 @@
                         "derivative": 0.0,
                         "location": 1.0,
                         "value": {
-                          "coordinate": "minecraft:overworld/ridges",
+                          "coordinate": "ecoscape:overworld/ridges",
                           "points": [
                             {
                               "derivative": 0.0,
@@ -102,7 +102,7 @@
                   "derivative": 0.0,
                   "location": -0.5775,
                   "value": {
-                    "coordinate": "minecraft:overworld/ridges_folded",
+                    "coordinate": "ecoscape:overworld/ridges_folded",
                     "points": [
                       {
                         "derivative": 0.0,
@@ -118,7 +118,7 @@
                         "derivative": 0.0,
                         "location": 1.0,
                         "value": {
-                          "coordinate": "minecraft:overworld/ridges",
+                          "coordinate": "ecoscape:overworld/ridges",
                           "points": [
                             {
                               "derivative": 0.0,
@@ -148,13 +148,13 @@
             "derivative": 0.0,
             "location": 0.65,
             "value": {
-              "coordinate": "minecraft:overworld/erosion",
+              "coordinate": "ecoscape:overworld/erosion",
               "points": [
                 {
                   "derivative": 0.0,
                   "location": -1.0,
                   "value": {
-                    "coordinate": "minecraft:overworld/ridges_folded",
+                    "coordinate": "ecoscape:overworld/ridges_folded",
                     "points": [
                       {
                         "derivative": 0.0,
@@ -165,7 +165,7 @@
                         "derivative": 0.0,
                         "location": 0.44999996,
                         "value": {
-                          "coordinate": "minecraft:overworld/ridges",
+                          "coordinate": "ecoscape:overworld/ridges",
                           "points": [
                             {
                               "derivative": 0.0,
@@ -184,7 +184,7 @@
                         "derivative": 0.0,
                         "location": 1.0,
                         "value": {
-                          "coordinate": "minecraft:overworld/ridges",
+                          "coordinate": "ecoscape:overworld/ridges",
                           "points": [
                             {
                               "derivative": 0.0,
@@ -206,7 +206,7 @@
                   "derivative": 0.0,
                   "location": -0.78,
                   "value": {
-                    "coordinate": "minecraft:overworld/ridges_folded",
+                    "coordinate": "ecoscape:overworld/ridges_folded",
                     "points": [
                       {
                         "derivative": 0.0,
@@ -222,7 +222,7 @@
                         "derivative": 0.0,
                         "location": 1.0,
                         "value": {
-                          "coordinate": "minecraft:overworld/ridges",
+                          "coordinate": "ecoscape:overworld/ridges",
                           "points": [
                             {
                               "derivative": 0.0,
@@ -244,7 +244,7 @@
                   "derivative": 0.0,
                   "location": -0.5775,
                   "value": {
-                    "coordinate": "minecraft:overworld/ridges_folded",
+                    "coordinate": "ecoscape:overworld/ridges_folded",
                     "points": [
                       {
                         "derivative": 0.0,
@@ -260,7 +260,7 @@
                         "derivative": 0.0,
                         "location": 1.0,
                         "value": {
-                          "coordinate": "minecraft:overworld/ridges",
+                          "coordinate": "ecoscape:overworld/ridges",
                           "points": [
                             {
                               "derivative": 0.0,

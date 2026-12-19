@@ -11,7 +11,8 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
 
 /**
- * Renders a level's continentalness to a PNG, coloured by vanilla's continentalness bands. Thread-safe as long as
+ * Renders a level's continentalness to a PNG, coloured by vanilla's continentalness bands, with mountainous land
+ * (erosion below {@link #MOUNTAIN_EROSION}) shaded towards grey and white. Thread-safe as long as
  * the level's density samplers are (they are: chunk generation samples them from many threads).
  */
 final class ContinentMapRenderer {
@@ -39,12 +40,17 @@ final class ContinentMapRenderer {
 	/** Continentalness of the coastline (sea level), see {@code ContinentalnessProfile}. */
 	private static final float COASTLINE = -0.11F;
 
+	/** Land with erosion below this is drawn as mountains, fully at {@link #FULL_MOUNTAIN_EROSION}. */
+	private static final float MOUNTAIN_EROSION = -0.375F;
+	private static final float FULL_MOUNTAIN_EROSION = -0.8F;
+	private static final int MOUNTAIN_COLOUR = 0xE8E8E8;
+
 	private static final int MARKER_RADIUS = 3;
 	private static final int ORIGIN_COLOUR = 0xFFE040;
 	private static final int PLAYER_COLOUR = 0xFF3030;
 
-	static Result render(RandomState randomState, DensityFunction continents, Region region, int playerX, int playerZ,
-			Path file) throws IOException {
+	static Result render(RandomState randomState, DensityFunction continents, DensityFunction erosion, Region region,
+			int playerX, int playerZ, Path file) throws IOException {
 		int width = region.width();
 		int height = region.height();
 		BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
@@ -54,10 +60,16 @@ final class ContinentMapRenderer {
 			for (int px = 0; px < width; px++) {
 				int x = region.minX() + px * region.blocksPerPixel();
 				float c = randomState.sampleBlockValueUncached(continents, x, 0, z);
+				int colour = colour(c);
 				if (c >= COASTLINE) {
 					land++;
+					float e = randomState.sampleBlockValueUncached(erosion, x, 0, z);
+					if (e < MOUNTAIN_EROSION) {
+						colour = shade(0x8C8C8C, MOUNTAIN_COLOUR,
+								(MOUNTAIN_EROSION - e) / (MOUNTAIN_EROSION - FULL_MOUNTAIN_EROSION));
+					}
 				}
-				image.setRGB(px, py, colour(c));
+				image.setRGB(px, py, colour);
 			}
 		}
 		marker(image, region, 0, 0, ORIGIN_COLOUR);
