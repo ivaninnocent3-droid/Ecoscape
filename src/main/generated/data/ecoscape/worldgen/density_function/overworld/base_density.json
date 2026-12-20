@@ -37,6 +37,11 @@
                 "second": {
                   "type": "ecoscape:relief_shape",
                   "continents": "ecoscape:overworld/continents",
+                  "entrances": {
+                    "type": "minecraft:mul",
+                    "left": "minecraft:overworld/caves/entrances",
+                    "right": 5.0
+                  },
                   "input": {
                     "type": "minecraft:range_choice",
                     "input": "ecoscape:overworld/sloped_cheese",

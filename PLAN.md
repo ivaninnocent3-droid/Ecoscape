@@ -459,11 +459,32 @@ Result: seed 3 gives a real Alpine chain with snow peaks, valleys and foothills,
     - vanilla's freeze step makes ice in cold biomes.
   - There is no river biome (no fish or squid in rivers yet) and no estuaries (coast work).
   - `BUILD_VERSION` is now 4. Tests: `risingSteps == 0`, channels have a bed below the water, river water ≥ sea level.
+- **In-game test 3** (2026-12-20, user): asked for beaches as real biomes and real cliffs ("normal biome on top and then sheer drops"). Bug: a cave biome (ore veins showing) in the open, in mountains.
+  - **Cause of the bug:** in entrance patches `ReliefShapeFunction` lifted the seal completely, so vanilla's cheese caverns and 3D-noise hollows opened to the sky. Ground in such a pit lies 30+ blocks below the relief surface, and vanilla's biome depth (from the relief offset) picks dripstone/lush caves from about 26 blocks down. Rivers were ruled out (measured: no channel or bank more than 15 blocks below the relief surface).
+  - **Fix:** the seal (terrain solid from 3 blocks down, caves from 6–12) now holds everywhere. In entrance patches only vanilla's entrance tunnels (`entrances` = `overworld/caves/entrances` × 5, a new optional field) cut through it. Noodles still open in patches.
+  - **Coasts on the relief (`coast/ReliefCoast`):** the old noise-world coast code (`CoastPlan`, `CoastField` cliff styles, `RockDetail`) now runs on relief worlds, driven by the relief:
+    - the coastline is the relief's smoothed signed coast distance (cells blurred r 1), ± 3 blocks of wobble (noise 24);
+    - cliffness = 0.5 + 0.4 × (`(coastTop − 4)/3` + 0.8 × regional noise (±1) + 2.4 × (0.5 − land share ±48 blocks) − 3 × river-near); `coastTop` = the highest land within ±24 blocks, blurred. Coastal land is low at this scale (median 3 blocks, 90th percentile 7.7), so height leans rather than decides;
+    - cliff height = max(coastTop + 3, 14 ± 6), clamped 10–50 (`CoastField.column(..., height)`, ±15% along the coast). Fixed-height cliffs stay level for 6 + 0.4 h, then taper over 1.5 h (noise worlds keep h + 12 and 2.5 h);
+    - result on seed 1 (16384): 37% of the coastline is cliff, mostly 10–20 blocks (mean 15), some 20–40. River mouths and bays get beaches.
+  - **Biomes:** `ContinentMapFunction` takes landness from `ReliefCoast.landness`. On beaches it is −0.06 (mid coast band) to the back of the beach, then d/500 over 10 blocks. Cliff tops get max(0.005, d/500), never the coast band. At sea the old depth formula applies. `ReliefFunction` erosion → 0.25 and weirdness → the low slice (0.07–0.25) by `beachness`, which is vanilla's band where the coast is always beach (snowy beach / desert by temperature). `ReliefMap` erosion now uses the land-only local range, so the cliff drop doesn't count as rugged land. `ReliefMap.landness` (the low-shore dip) was removed.
+  - Tests: `ReliefTest` checks the cliff share (0.2–0.6), cliff tops out of the coast band, beaches in it with beachness 1, and cliffs ≥ 10. `ReliefShapeFunctionTest` checks that caverns stay sealed in patches and entrance tunnels open.
+  - Previews (scratch): `CoastCheck` (stats + shaded map), `CliffSection` (vertical section).
+- **In-game test 4** (2026-12-20, user): "bays don't look natural", "a strip of grass before the sea". Checked against the save itself (a Python region reader in the scratchpad `worldscan/`; the relief rebuilt from the world seed matches it: 98% land/water agreement, 3.6 blocks mean height difference). Findings:
+  - **Grass strip:** in 26.3 `#minecraft:dirt` no longer holds grass (it is `#grass_blocks`), so `RockDetail.sand` stopped at the first grass block and the beach's seaward shelf (d −7…0, level with the water, ocean biome) kept vanilla's grass. Now `#substrate_overworld` (also in `RiverWaterFeature`). The beach biome also reaches 20 blocks out over the shallows (coast-band landness, fading by 30).
+  - **Ponds ringed by beaches:** basins below sea level cut off from the ocean (0.7% of the land area in that world). `ReliefBuilder.fillEnclosedSea` raises sea patches < 5000 cells that aren't connected to the rest to 1 block. `BUILD_VERSION` is 5.
+  - **Uniform sand everywhere:** beach width now follows exposure: sea share within ±112 blocks (`ReliefMap.seaShare`), full width at ≥ 0.45, a quarter of it at ≤ 0.15 (inlets, channels).
+  - **Cliff feet:** underwater soil in front of cliffs becomes gravel with 25% stone (`RockDetail.seabed`). Ecohaven's `WoodlandSurfaceFeature` was turning that dirt into patched grass under water; it now skips columns with fluid above.
+  - Most grass-banked water found inland is lowland rivers, which is right.
+  - Answer to "is it real data?": the heights are real (Copernicus pieces fitted to the procedural continent outline); the outline itself is procedural; beach/cliff choice and the sea floor are rules (the DEM has no sea or shore types).
+- **Shore transitions** (2026-12-20, user: "the beach should continue in front of the cliff", "a transition between beach and land: dunes or a bank"):
+  - **One character per profile:** cliffness, cliff height and the back-shore are read at the nearest coastline point (`ReliefCoast.anchor`: the column moved `d` down the coast-distance gradient). Before, they were read at the column, where the coast top grows inland, so beaches turned into cliffs and dunes into banks partway up (7% of beach profiles switched; the test now allows < 5%, and it is near 0).
+  - **Foot beach:** where cliffness is just past the cliff threshold (0.5 … 0.7), the beach carries on in front of the face, narrowing to nothing (`Shore.footBeach`); the face starts behind it. `RockDetail` sands it.
+  - **Back-shore** (`CoastPlan.Shore`, `backSurface`): dunes (low coast, the usual case, 85% of beach coast in the test world) are a band 10–22 blocks wide behind the beach, rising from the beach top to the land with a hummocky crest 2–6 blocks high (higher on open coasts), sand with sparse dry grass and dead bushes. A bank (coastal land ≥ ~6 blocks, or next to a cliff) is a steep rise of 1.5 + 0.35 × height blocks; next to cliffs it reaches the lowest cliff top, then tapers back to the land; its face is coarse dirt/dirt. The beach biome runs through the dunes and stops within 2 blocks of a bank.
 - **Next:**
-  1. in-game test;
-  2. coasts on the true map (beach/cliff by exposure, shelf);
-  3. stacks, stumps and arches; rock lines and pools;
-  4. estuaries with rivers.
+  1. in-game test of coasts and the cave fix;
+  2. stacks, stumps and arches; rock lines and pools; a shallow shelf;
+  3. estuaries with rivers.
 
 Data: Copernicus GLO-90 (free, attribution required: "© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA"), fetched from the OpenTopography mirror (`opentopography.s3.sdsc.edu/raster/COP90/COP90_hh/`). Land only (the sea is 0), so the sea floor would be ours, from distance to the coast and coast type.
 

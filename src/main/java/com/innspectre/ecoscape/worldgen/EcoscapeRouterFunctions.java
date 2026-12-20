@@ -161,12 +161,14 @@ public final class EcoscapeRouterFunctions {
 		DensityFunction vanillaCaves = DensityFunctions.rangeChoice(slopedCheese, -1000000.0F,
 				NoiseRouterData.SURFACE_DENSITY_THRESHOLD, surfaceWithEntrances,
 				NoiseRouterData.underground(functions, noises, slopedCheese));
-		// Finite worlds: no floating land, and caves only open to the surface in a few places (ReliefShapeFunction).
-		DensityFunction caves = new ReliefShapeFunction(vanillaCaves, Optional.of(slopedCheese), continentsFunction,
-				SEA_LEVEL);
+		// Finite worlds: no floating land, and caves only open to the surface in a few places, through vanilla's
+		// entrance tunnels (ReliefShapeFunction).
+		DensityFunction caves = new ReliefShapeFunction(vanillaCaves, Optional.of(slopedCheese),
+				Optional.of(NoiseRouterData.getFunction(functions, NoiseRouterData.ENTRANCES).mul(5.0F)),
+				continentsFunction, SEA_LEVEL);
 		DensityFunction noodles = new ReliefShapeFunction(
-				NoiseRouterData.getFunction(functions, NoiseRouterData.NOODLE), Optional.empty(), continentsFunction,
-				SEA_LEVEL);
+				NoiseRouterData.getFunction(functions, NoiseRouterData.NOODLE), Optional.empty(), Optional.empty(),
+				continentsFunction, SEA_LEVEL);
 		DensityFunction baseDensity = NoiseRouterData.registerAndWrap(context, BASE_DENSITY, DensityFunctions.add(
 				DensityFunctions.min(NoiseRouterData.postProcess(NoiseRouterData.slideOverworld(false, caves), 4, 8),
 						noodles),

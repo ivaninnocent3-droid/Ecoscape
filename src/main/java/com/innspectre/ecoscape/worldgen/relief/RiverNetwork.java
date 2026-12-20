@@ -72,6 +72,8 @@ public final class RiverNetwork {
 	private final int lakeCount;
 	/** River cells whose water would rise downstream (should be none; see the tests). */
 	final int risingSteps;
+	/** Cells with a river (land, enough drainage, not a lake). */
+	final boolean[] riverCells;
 
 	/** What one block column holds. Reused per thread; read it before the next lookup. */
 	public static final class Column {
@@ -130,6 +132,7 @@ public final class RiverNetwork {
 		int[] receiver = routing.receiver();
 		float[] area = routing.area();
 		boolean[] river = new boolean[n];
+		this.riverCells = river;
 		float[] width = new float[n];
 		for (int c = 0; c < n; c++) {
 			river[c] = e[c] > FlowErosion.SEA && area[c] >= FlowErosion.STREAM_AREA && lakeId[c] < 0;

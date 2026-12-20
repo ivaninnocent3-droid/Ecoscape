@@ -1,6 +1,7 @@
 package com.innspectre.ecoscape.worldgen.density;
 
 import com.innspectre.ecoscape.Ecoscape;
+import com.innspectre.ecoscape.worldgen.coast.ReliefCoast;
 import com.innspectre.ecoscape.worldgen.continent.ContinentField;
 import com.innspectre.ecoscape.worldgen.continent.ContinentalnessProfile;
 import com.innspectre.ecoscape.worldgen.continent.IslandType;
@@ -30,7 +31,8 @@ import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
  * periodic by itself, and compiling it is how the world period is learnt (see {@link PeriodCapture}).
  *
  * <p>In a finite world big enough for it, the map also builds the world's relief ({@link ReliefMap}), and then its
- * output follows the relief's coastline instead (distance to the coast, sea depth).
+ * output follows the relief's coastline instead (distance to the coast, sea depth), with beaches in the coast band
+ * and cliff tops out of it ({@link ReliefCoast}).
  *
  * <p>JSON fields (all optional except {@code detail}): {@code land_fraction}, {@code finite_continents},
  * {@code continent_spacing} and {@code continent_chance} (infinite worlds), {@code island_chance},
@@ -89,7 +91,9 @@ public record ContinentMapFunction(DensityFunction detail, float landFraction, i
 			Ecoscape.LOGGER.info("Continent map compiled ({}, a continent every ~{} blocks).", period,
 					continentSpacing);
 		}
-		return new Sampler(field, ReliefMap.forField(field), compiled.value(), detailStrength);
+		ReliefMap relief = ReliefMap.forField(field);
+		ReliefCoast coast = relief == null ? null : new ReliefCoast(relief, field.coast(), field.seed(), period);
+		return new Sampler(field, relief, coast, compiled.value(), detailStrength);
 	}
 
 	/**
@@ -109,6 +113,15 @@ public record ContinentMapFunction(DensityFunction detail, float landFraction, i
 	public static ReliefMap reliefOf(DensitySampler sampler) {
 		Sampler map = find(sampler, 0);
 		return map == null ? null : map.relief();
+	}
+
+	/**
+	 * The relief map's coast (cliffs and beaches; see {@link ReliefCoast}) behind a compiled continent map, or
+	 * {@code null} if there is no relief map or {@code sampler} isn't a continent map.
+	 */
+	public static ReliefCoast reliefCoastOf(DensitySampler sampler) {
+		Sampler map = find(sampler, 0);
+		return map == null ? null : map.coast();
 	}
 
 	/**
@@ -165,7 +178,8 @@ public record ContinentMapFunction(DensityFunction detail, float landFraction, i
 	}
 
 	/** Public so other Ecoscape functions can find the field (see {@link #fieldOf}). */
-	public record Sampler(ContinentField field, ReliefMap relief, DensitySampler detail, float detailStrength)
+	public record Sampler(ContinentField field, ReliefMap relief, ReliefCoast coast, DensitySampler detail,
+			float detailStrength)
 			implements DensitySampler {
 		@Override
 		public void sampleVolume(SamplerContext context, DensityBuffer outputBuffer, DensityVolume volume) {
@@ -189,7 +203,7 @@ public record ContinentMapFunction(DensityFunction detail, float landFraction, i
 		private float column(SamplerContext context, int blockX, int blockY, int blockZ) {
 			if (relief != null) {
 				return (float) ContinentalnessProfile.withMushroom(
-						ContinentalnessProfile.continentalness(relief.landness(blockX, blockZ)),
+						ContinentalnessProfile.continentalness(coast.landness(blockX, blockZ)),
 						field.islandInfluence(IslandType.MUSHROOM, blockX, blockZ));
 			}
 			double landness = field.landness(blockX, blockZ);

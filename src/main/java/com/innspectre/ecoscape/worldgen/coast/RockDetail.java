@@ -16,7 +16,8 @@ import net.minecraft.world.level.levelgen.Heightmap;
  * at a time) and by the cliff preview command.
  *
  * <p>Beach columns (from the {@link CoastPlan}): sand over sandstone, out into the shallows and up to a few blocks
- * above sea level.
+ * above sea level, over relief dunes too (with sparse dry grass), and on the beach at a cliff's foot. The steep
+ * bank behind some relief beaches gets bare earth on its face.
  *
  * <p>Coastal cliff columns (cliff plans near the coastline):
  * <ol>
@@ -43,6 +44,15 @@ public final class RockDetail {
 	private static final int SAND_TOP = 4;
 	private static final int SAND_DEPTH = 4;
 	private static final int SANDSTONE_DEPTH = 2;
+	/** Dune plants: chances per sand column. */
+	private static final float DUNE_GRASS = 0.12F;
+	private static final float DUNE_TALL_GRASS = 0.04F;
+	private static final float DUNE_BUSH = 0.01F;
+	/** A bank column at least this many blocks above a neighbour is part of the face. */
+	private static final int BANK_STEP = 2;
+	/** Soil replaced under the water at a cliff's foot (blocks down), and the share of stone on top. */
+	private static final int SEABED_DEPTH = 3;
+	private static final float SEABED_STONE = 0.25F;
 
 	/** What the coast does at each column. */
 	@FunctionalInterface
@@ -65,11 +75,21 @@ public final class RockDetail {
 			for (int x = minX; x <= maxX; x++) {
 				CoastPlan plan = source.plan(x, z);
 				int index = (z - minZ) * (maxX - minX + 1) + x - minX;
+				int top = level.getHeight(heightmap, x, z) - 1;
+				if (plan.kind() == CoastPlan.Kind.NONE) {
+					continue;
+				}
 				if (plan.kind() == CoastPlan.Kind.CLIFF && plan.d() <= CLIFF_DETAIL_REACH) {
 					columns[index] = plan.column();
-				} else if (plan.kind() == CoastPlan.Kind.BEACH
-						&& plan.d() <= plan.beachWidth() + SAND_BEHIND) {
-					changed |= sand(level, pos, x, z, level.getHeight(heightmap, x, z) - 1, seaLevel);
+				}
+				if (plan.d() <= plan.sandReach(SAND_BEHIND)) {
+					// Beaches, their dunes, and the beach at a cliff's foot.
+					changed |= sand(level, pos, x, z, top, seaLevel, plan.sandTop(SAND_TOP));
+					if (plan.inDunes()) {
+						changed |= duneGrass(level, pos, x, z, top, random);
+					}
+				} else if (plan.onBank()) {
+					changed |= bankFace(level, pos, x, z, top, seaLevel, heightmap, random);
 				}
 			}
 		}
@@ -81,6 +101,7 @@ public final class RockDetail {
 					int ceiling = Math.max(top, seaLevel + (int) Math.ceil(column.height())) + 1;
 					changed |= recolour(level, pos, x, z, seaLevel - 10, ceiling, column, minX, minZ, maxX, maxZ);
 					changed |= grassOnTop(level, pos, x, z, top, seaLevel);
+					changed |= seabed(level, pos, x, z, top, seaLevel, random);
 				}
 			}
 		}
@@ -156,8 +177,8 @@ public final class RockDetail {
 	 * too, so the shallows are sandy.
 	 */
 	private static boolean sand(WorldGenLevel level, BlockPos.MutableBlockPos pos, int x, int z, int top,
-			int seaLevel) {
-		if (top > seaLevel + SAND_TOP || top < seaLevel - 16) {
+			int seaLevel, int maxTop) {
+		if (top > maxTop || top < seaLevel - 16) {
 			return false;
 		}
 		boolean changed = false;
@@ -167,10 +188,76 @@ public final class RockDetail {
 			if (state.is(block)) {
 				continue;
 			}
-			if (!state.is(BlockTags.DIRT) && !state.is(Blocks.GRAVEL) && !state.is(Blocks.CLAY)
+			if (!state.is(BlockTags.SUBSTRATE_OVERWORLD) && !state.is(Blocks.GRAVEL) && !state.is(Blocks.CLAY)
 					&& !RockBlocks.isBaseRock(state) && !state.is(Blocks.SAND) && !state.is(Blocks.SANDSTONE)) {
 				break;
 			}
+			changed |= level.setBlock(pos, block.defaultBlockState(), 2);
+		}
+		return changed;
+	}
+
+	/** Sparse dry grass and the odd dead bush on dune sand. */
+	private static boolean duneGrass(WorldGenLevel level, BlockPos.MutableBlockPos pos, int x, int z, int top,
+			RandomSource random) {
+		if (!level.getBlockState(pos.set(x, top, z)).is(Blocks.SAND)
+				|| !level.getBlockState(pos.set(x, top + 1, z)).isAir()) {
+			return false;
+		}
+		float roll = random.nextFloat();
+		if (roll < DUNE_TALL_GRASS) {
+			if (!level.getBlockState(pos.set(x, top + 2, z)).isAir()) {
+				return false;
+			}
+			BlockState tall = Blocks.TALL_DRY_GRASS.defaultBlockState();
+			level.setBlock(pos.set(x, top + 1, z), tall, 2);
+			return level.setBlock(pos.set(x, top + 2, z), tall.setValue(
+					net.minecraft.world.level.block.DoublePlantBlock.HALF,
+					net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER), 2);
+		}
+		Block plant = roll < DUNE_TALL_GRASS + DUNE_GRASS ? Blocks.SHORT_DRY_GRASS
+				: roll < DUNE_TALL_GRASS + DUNE_GRASS + DUNE_BUSH ? Blocks.DEAD_BUSH : null;
+		return plant != null && level.setBlock(pos.set(x, top + 1, z), plant.defaultBlockState(), 2);
+	}
+
+	/**
+	 * The bank behind a beach: where the column stands {@link #BANK_STEP} or more above a neighbour (the face), bare
+	 * earth (coarse dirt and dirt) instead of grass or beach sand; on top, beach sand becomes grass.
+	 */
+	private static boolean bankFace(WorldGenLevel level, BlockPos.MutableBlockPos pos, int x, int z, int top,
+			int seaLevel, Heightmap.Types heightmap, RandomSource random) {
+		BlockState state = level.getBlockState(pos.set(x, top, z));
+		boolean soil = state.is(BlockTags.SUBSTRATE_OVERWORLD);
+		boolean sand = state.is(Blocks.SAND);
+		if (!soil && !sand) {
+			return false;
+		}
+		int lowest = top;
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			lowest = Math.min(lowest, level.getHeight(heightmap, x + direction.getStepX(), z + direction.getStepZ()) - 1);
+		}
+		if (top - lowest >= BANK_STEP) {
+			Block block = random.nextFloat() < 0.6F ? Blocks.COARSE_DIRT : Blocks.DIRT;
+			return level.setBlock(pos.set(x, top, z), block.defaultBlockState(), 2);
+		}
+		if (sand && top > seaLevel + SAND_TOP) {
+			return level.setBlock(pos.set(x, top, z), Blocks.GRASS_BLOCK.defaultBlockState(), 2);
+		}
+		return false;
+	}
+
+	/** Soil under the water at a cliff's foot (left by the land's surface rules) becomes gravel, with some stone. */
+	private static boolean seabed(WorldGenLevel level, BlockPos.MutableBlockPos pos, int x, int z, int top,
+			int seaLevel, RandomSource random) {
+		if (top >= seaLevel - 1 || level.getFluidState(pos.set(x, top + 1, z)).isEmpty()) {
+			return false;
+		}
+		boolean changed = false;
+		for (int y = top; y > top - SEABED_DEPTH; y--) {
+			if (!level.getBlockState(pos.set(x, y, z)).is(BlockTags.SUBSTRATE_OVERWORLD)) {
+				break;
+			}
+			Block block = y == top && random.nextFloat() < SEABED_STONE ? Blocks.STONE : Blocks.GRAVEL;
 			changed |= level.setBlock(pos, block.defaultBlockState(), 2);
 		}
 		return changed;

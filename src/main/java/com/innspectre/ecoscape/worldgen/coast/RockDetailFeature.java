@@ -59,9 +59,10 @@ public final class RockDetailFeature implements Feature {
 		int minZ = origin.getZ() & ~15;
 		int seaLevel = chunkGenerator.getSeaLevel();
 		Heightmap.Types heightmap = Heightmap.Types.OCEAN_FLOOR_WG;
-		// With a relief map the coasts aren't planned by CoastPlan (yet): only the inland rock detail runs.
-		RockDetail.ColumnSource source = ContinentMapFunction.reliefOf(continents) != null
-				? (x, z) -> CoastPlan.NONE
+		// With a relief map, the relief's coast plans the coast (the same plans the terrain used).
+		ReliefCoast reliefCoast = ContinentMapFunction.reliefCoastOf(continents);
+		RockDetail.ColumnSource source = reliefCoast != null
+				? (x, z) -> reliefCoast.plan(x, z, seaLevel)
 				: RockDetail.worldSource(world.field().coast(), (x, z) -> ContinentalnessProfile.landness(
 						continents.sampleValue(SamplerContext.EMPTY_UNCACHED, x, 0, z)), seaLevel);
 		return RockDetail.decorate(level, minX, minZ, minX + 15, minZ + 15, seaLevel, heightmap, source, random);

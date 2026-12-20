@@ -28,17 +28,20 @@ import java.util.Optional;
  *   {@link #SEAL_START} blocks under the relief surface use the terrain, solid from {@link #FLOOR} blocks down (no
  *   hollows under a thin crust), and caves ({@code input}) fade in by {@link #SEAL_END} blocks down. Without
  *   {@code terrain} (noodle caves), {@code input} is just kept solid in that layer.</li>
- *   <li><b>Some entrances:</b> where a coarse periodic noise is high (about a tenth of the land, in patches) the seal
- *   is lifted and caves open to the surface as in vanilla.</li>
+ *   <li><b>Some entrances:</b> where a coarse periodic noise is high (about a tenth of the land, in patches), vanilla's
+ *   cave entrance tunnels ({@code entrances}) cut through the seal. Only those: the big caverns and the 3D noise's
+ *   hollows stay sealed even there, so a cave never opens into a sky-lit pit far below the surface (vanilla would
+ *   give its floor a cave biome).</li>
  * </ul>
  * The surface is {@code sea_level + 0.5 + relief height}, where vanilla's depth gradient puts it for the relief's
  * offset.
  */
 public record ReliefShapeFunction(DensityFunction input, Optional<DensityFunction> terrain,
-		DensityFunction continents, int seaLevel) implements DensityFunction {
+		Optional<DensityFunction> entrances, DensityFunction continents, int seaLevel) implements DensityFunction {
 	public static final MapCodec<ReliefShapeFunction> CODEC = RecordCodecBuilder.mapCodec(i -> i.group(
 			DensityFunction.CODEC.fieldOf("input").forGetter(ReliefShapeFunction::input),
 			DensityFunction.CODEC.optionalFieldOf("terrain").forGetter(ReliefShapeFunction::terrain),
+			DensityFunction.CODEC.optionalFieldOf("entrances").forGetter(ReliefShapeFunction::entrances),
 			DensityFunction.CODEC.fieldOf("continents").forGetter(ReliefShapeFunction::continents),
 			Codec.INT.fieldOf("sea_level").forGetter(ReliefShapeFunction::seaLevel)
 	).apply(i, ReliefShapeFunction::new));
@@ -69,24 +72,28 @@ public record ReliefShapeFunction(DensityFunction input, Optional<DensityFunctio
 			return inputSampler;
 		}
 		DensitySampler terrainSampler = terrain.map(t -> t.compileSampler(context)).orElse(null);
-		PeriodicGradientNoise entrances = new PeriodicGradientNoise(field.seed() + 61, ENTRANCE_SCALE, field.period());
-		return new Sampler(inputSampler, terrainSampler, relief, entrances, seaLevel + 0.5F);
+		DensitySampler entranceSampler = entrances.map(t -> t.compileSampler(context)).orElse(null);
+		PeriodicGradientNoise patches = new PeriodicGradientNoise(field.seed() + 61, ENTRANCE_SCALE, field.period());
+		return new Sampler(inputSampler, terrainSampler, entranceSampler, relief, patches, seaLevel + 0.5F);
 	}
 
 	@Override
 	public DensityFunction rewriteChildren(DfRewriteRule rule) {
 		DensityFunction newInput = rule.rewrite(input);
 		Optional<DensityFunction> newTerrain = terrain.map(rule::rewrite);
+		Optional<DensityFunction> newEntrances = entrances.map(rule::rewrite);
 		DensityFunction newContinents = rule.rewrite(continents);
 		boolean same = newInput == input && newContinents == continents
-				&& (terrain.isEmpty() || newTerrain.get() == terrain.get());
-		return same ? this : new ReliefShapeFunction(newInput, newTerrain, newContinents, seaLevel);
+				&& (terrain.isEmpty() || newTerrain.get() == terrain.get())
+				&& (entrances.isEmpty() || newEntrances.get() == entrances.get());
+		return same ? this : new ReliefShapeFunction(newInput, newTerrain, newEntrances, newContinents, seaLevel);
 	}
 
 	@Override
 	public Interval range() {
 		Interval in = input.range();
-		Interval out = terrain.map(t -> Interval.encapsulating(in, t.range())).orElse(in);
+		Interval withTerrain = terrain.map(t -> Interval.encapsulating(in, t.range())).orElse(in);
+		Interval out = entrances.map(t -> Interval.encapsulating(withTerrain, t.range())).orElse(withTerrain);
 		return Interval.encapsulating(out, Interval.of(-64.0F, SOLID));
 	}
 
@@ -106,39 +113,51 @@ public record ReliefShapeFunction(DensityFunction input, Optional<DensityFunctio
 		}
 
 		/**
-		 * @param value   the caved density ({@code input})
-		 * @param terrain the density without caves, or NaN (seal by keeping {@code value} solid instead)
+		 * @param value    the caved density ({@code input})
+		 * @param terrain  the density without caves, or NaN (seal by keeping {@code value} solid instead)
+		 * @param entrance the cave entrance tunnels' density (negative inside a tunnel), or NaN for none
+		 * @param open     0 … 1: how much the column is in an entrance patch
 		 */
-		static float shape(float value, float terrain, int y, float surface, float open) {
+		static float shape(float value, float terrain, float entrance, int y, float surface, float open) {
 			float depth = surface - y;
 			float roof = (ROOF - (y - surface)) * SLOPE;   // negative more than ROOF above the surface
-			// How far caves are let in: 0 in the sealed top layer, 1 deep down or in an entrance patch.
+			// How far caves are let in: 0 in the sealed top layer, 1 deep down.
 			float caves = Math.clamp((depth - SEAL_START) / (SEAL_END - SEAL_START), 0.0F, 1.0F);
-			caves = caves + open * (1.0F - caves);
 			float result;
 			if (caves >= 1.0F) {
 				result = value;
 			} else if (Float.isNaN(terrain)) {
-				result = value + (1.0F - caves) * (Math.max(value, SOLID) - value);
+				// Noodle caves: thin enough to open to the surface in entrance patches.
+				float lifted = caves + open * (1.0F - caves);
+				result = value + (1.0F - lifted) * (Math.max(value, SOLID) - value);
 			} else {
 				float floor = (depth - FLOOR) * SLOPE;   // positive more than FLOOR below the surface
-				float sealed = Math.max(terrain, floor * (1.0F - open));
+				float sealed = Math.max(terrain, floor);
+				if (open > 0.0F && !Float.isNaN(entrance)) {
+					// Entrance patches: the entrance tunnels (only) cut through the seal.
+					sealed += open * (Math.min(sealed, entrance) - sealed);
+				}
 				result = sealed + caves * (value - sealed);
 			}
 			return Math.min(result, roof);
 		}
 	}
 
-	private record Sampler(DensitySampler input, DensitySampler terrain, ReliefMap relief,
-			PeriodicGradientNoise entrances, float surfaceBase) implements DensitySampler {
+	private record Sampler(DensitySampler input, DensitySampler terrain, DensitySampler entrances, ReliefMap relief,
+			PeriodicGradientNoise patches, float surfaceBase) implements DensitySampler {
 		@Override
 		public void sampleVolume(SamplerContext context, DensityBuffer outputBuffer, DensityVolume volume) {
 			input.sampleVolume(context, outputBuffer, volume);
 			ScopedDensityBuffer terrainBuffer = null;
+			ScopedDensityBuffer entranceBuffer = null;
 			try {
 				if (terrain != null) {
 					terrainBuffer = context.acquireBuffer(volume);
 					terrain.sampleVolume(context, terrainBuffer, volume);
+				}
+				if (entrances != null) {
+					entranceBuffer = context.acquireBuffer(volume);
+					entrances.sampleVolume(context, entranceBuffer, volume);
 				}
 				for (int z = 0; z < volume.sizeZ(); z++) {
 					int blockZ = volume.blockZ(z);
@@ -149,13 +168,18 @@ public record ReliefShapeFunction(DensityFunction input, Optional<DensityFunctio
 						for (int y = 0; y < volume.sizeY(); y++) {
 							int index = volume.indexUnchecked(x, y, z);
 							float t = terrainBuffer == null ? Float.NaN : terrainBuffer.get(index);
-							outputBuffer.set(index, Rule.shape(outputBuffer.get(index), t, volume.blockY(y), surface, open));
+							float e = entranceBuffer == null ? Float.NaN : entranceBuffer.get(index);
+							outputBuffer.set(index,
+									Rule.shape(outputBuffer.get(index), t, e, volume.blockY(y), surface, open));
 						}
 					}
 				}
 			} finally {
 				if (terrainBuffer != null) {
 					terrainBuffer.close();
+				}
+				if (entranceBuffer != null) {
+					entranceBuffer.close();
 				}
 			}
 		}
@@ -164,7 +188,10 @@ public record ReliefShapeFunction(DensityFunction input, Optional<DensityFunctio
 		public float sampleValue(SamplerContext context, int blockX, int blockY, int blockZ) {
 			float value = input.sampleValue(context, blockX, blockY, blockZ);
 			float t = terrain == null ? Float.NaN : terrain.sampleValue(context, blockX, blockY, blockZ);
-			return Rule.shape(value, t, blockY, surface(blockX, blockZ), openness(blockX, blockZ));
+			float open = openness(blockX, blockZ);
+			float e = entrances == null || open <= 0.0F ? Float.NaN
+					: entrances.sampleValue(context, blockX, blockY, blockZ);
+			return Rule.shape(value, t, e, blockY, surface(blockX, blockZ), open);
 		}
 
 		private float surface(int x, int z) {
@@ -173,7 +200,7 @@ public record ReliefShapeFunction(DensityFunction input, Optional<DensityFunctio
 
 		/** 1 where caves may open to the surface (entrance patches), 0 where the top layer is sealed. */
 		private float openness(int x, int z) {
-			double n = entrances.sample(x, z);
+			double n = patches.sample(x, z);
 			double f = Math.clamp((n - ENTRANCE_FROM) / (ENTRANCE_TO - ENTRANCE_FROM), 0.0, 1.0);
 			return (float) (f * f * (3.0 - 2.0 * f));
 		}

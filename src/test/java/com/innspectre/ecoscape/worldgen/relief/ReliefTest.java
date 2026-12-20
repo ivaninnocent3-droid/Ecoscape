@@ -8,6 +8,8 @@ import java.util.SplittableRandom;
 
 import org.junit.jupiter.api.Test;
 
+import com.innspectre.ecoscape.worldgen.coast.CoastField;
+import com.innspectre.ecoscape.worldgen.coast.ReliefCoast;
 import com.innspectre.ecoscape.worldgen.continent.ContinentField;
 import com.innspectre.ecoscape.worldgen.period.WorldPeriod;
 
@@ -138,6 +140,50 @@ class ReliefTest {
 			}
 		}
 		assertTrue(channels > 200, "channel columns sampled " + channels);
+
+		// Coasts: a fair share of cliffs; just behind the shore, cliff tops are out of the coast band and beaches in it,
+		// with the beach biome's parameters.
+		ReliefCoast coast = new ReliefCoast(a, field.coast(), field.seed(), torus);
+		int cliffs = 0;
+		int shore = 0;
+		int profiles = 0;
+		int switched = 0;
+		for (int z = 0; z < LAP; z += 4) {
+			for (int x = 0; x < LAP; x += 4) {
+				double d = coast.distance(x, z);
+				if (d < 2.0 || d > 8.0) {
+					continue;
+				}
+				shore++;
+				double landness = coast.landness(x, z);
+				if (coast.cliffness(x, z) >= CoastField.CLIFF) {
+					cliffs++;
+					assertTrue(landness >= 0.0, "cliff top in the coast band: " + landness);
+					assertEquals(0.0, coast.beachness(x, z), 0.0, "beach parameters on a cliff top");
+					assertTrue(coast.cliffHeight(x, z) >= 10.0, "cliff lower than 10 blocks");
+				} else if (d <= coast.beachWidth(x, z)) {
+					assertTrue(landness >= -0.12 && landness < 0.0, "beach out of the coast band: " + landness);
+					assertEquals(1.0, coast.beachness(x, z), 1.0E-9, "beach without beach parameters");
+					// One back-shore (dunes or bank) for the whole profile: the same choice 8 blocks further inland.
+					double gx = coast.distance(x + 2, z) - coast.distance(x - 2, z);
+					double gz = coast.distance(x, z + 2) - coast.distance(x, z - 2);
+					double length = Math.sqrt(gx * gx + gz * gz);
+					int ix = (int) Math.round(x + 8.0 * gx / length);
+					int iz = (int) Math.round(z + 8.0 * gz / length);
+					if (length > 1.0E-6 && coast.distance(ix, iz) > d) {
+						profiles++;
+						if ((coast.bankWeight(x, z) < 0.5) != (coast.bankWeight(ix, iz) < 0.5)) {
+							switched++;
+						}
+					}
+				}
+			}
+		}
+		double cliffShare = cliffs / (double) shore;
+		assertTrue(shore > 1000, "shore columns sampled " + shore);
+		assertTrue(cliffShare > 0.2 && cliffShare < 0.6, "cliff share of the coast " + cliffShare);
+		assertTrue(profiles > 200, "beach profiles sampled " + profiles);
+		assertTrue(switched < 0.05 * profiles, "beaches switching between dunes and bank: " + switched + " of " + profiles);
 
 		// Continuous across the world's edge, and periodic.
 		double worst = 0.0;

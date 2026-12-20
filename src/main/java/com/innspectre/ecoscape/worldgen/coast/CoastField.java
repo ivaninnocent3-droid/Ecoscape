@@ -51,6 +51,15 @@ public final class CoastField {
 	private static final double CAVE_DEPTH = 10.0;
 	/** Cliff tops stay level for this far inland (plus the height), then come down to the land over 2.5 × height. */
 	private static final double PLATEAU = 12.0;
+	/** A cliff of fixed height varies this much (as a fraction) along the coast. */
+	private static final double FIXED_HEIGHT_VARIATION = 0.15;
+	/**
+	 * Fixed-height cliffs (relief maps, mostly standing above low land): level for {@link #FIXED_PLATEAU} +
+	 * {@link #FIXED_PLATEAU_PER_HEIGHT} × height inland, then down to the land over {@link #FIXED_TAPER} × height.
+	 */
+	private static final double FIXED_PLATEAU = 6.0;
+	private static final double FIXED_PLATEAU_PER_HEIGHT = 0.4;
+	private static final double FIXED_TAPER = 1.5;
 
 	private final long seed;
 	private final WorldPeriod period;
@@ -204,14 +213,19 @@ public final class CoastField {
 		private final double caveStrength;
 		private final double caveTop;
 		private final double[] ledgeHeights;
+		/** Level top and taper length, blocks. */
+		private final double plateau;
+		private final double taper;
 
-		Column(CliffStyle style, int x, int z, int seaLevel) {
+		Column(CliffStyle style, int x, int z, int seaLevel, double baseHeight) {
 			this.style = style;
 			this.x = x;
 			this.z = z;
 			this.seaLevel = seaLevel;
 			double heightRoll = 0.5 + 0.5 * Math.clamp(heightNoise.sample(x, z) * 1.6, -1.0, 1.0);
-			double h = style.minHeight() + (style.maxHeight() - style.minHeight()) * heightRoll;
+			double h = Double.isNaN(baseHeight)
+					? style.minHeight() + (style.maxHeight() - style.minHeight()) * heightRoll
+					: baseHeight * (1.0 - FIXED_HEIGHT_VARIATION + 2.0 * FIXED_HEIGHT_VARIATION * heightRoll);
 			double columnTop = 0.0;
 			double face = 0.0;
 			if (style.columns()) {
@@ -220,6 +234,9 @@ public final class CoastField {
 				face = 2.5 * unit(PeriodicGradientNoise.mix(cell));
 			}
 			this.height = h + columnTop;
+			boolean fixed = !Double.isNaN(baseHeight);
+			this.plateau = fixed ? FIXED_PLATEAU + FIXED_PLATEAU_PER_HEIGHT * height : height + PLATEAU;
+			this.taper = (fixed ? FIXED_TAPER : 2.5) * height;
 			this.columnFace = face;
 			double ja = Math.max(0.0, 1.0 - Math.abs(jointNoiseA.sample(x, z)) / 0.1);
 			double jb = Math.max(0.0, 1.0 - Math.abs(jointNoiseB.sample(x, z)) / 0.08);
@@ -280,14 +297,13 @@ public final class CoastField {
 				case ROUNDED -> 3.0 * (1.0 - smoothstep(behindEdge / 5.0));
 				case CRUMBLING -> 0.3 * height * (1.0 - smoothstep(behindEdge / height));
 			};
-			double plateau = height + PLATEAU;
-			double taper = (topLevel - seaLevel - 1.0) * smoothstep((d - plateau) / (2.5 * height));
-			return topLevel - drop - taper;
+			double down = (topLevel - seaLevel - 1.0) * smoothstep((d - plateau) / taper);
+			return topLevel - drop - down;
 		}
 
 		/** How far inland the cliff reaches before it is back at the land's level. */
 		public double reach() {
-			return 3.5 * height + PLATEAU;
+			return plateau + taper;
 		}
 
 		private double ledges(double h) {
@@ -326,9 +342,17 @@ public final class CoastField {
 		}
 	}
 
-	/** One style's cliff at a column. */
+	/** One style's cliff at a column, as high as the style says. */
 	public Column column(CliffStyle style, int x, int z, int seaLevel) {
-		return new Column(style, x, z, seaLevel);
+		return new Column(style, x, z, seaLevel, Double.NaN);
+	}
+
+	/**
+	 * One style's cliff at a column, about {@code height} blocks high (± {@link #FIXED_HEIGHT_VARIATION} along the
+	 * coast) instead of the style's own range: relief maps size cliffs to the land behind them.
+	 */
+	public Column column(CliffStyle style, int x, int z, int seaLevel, double height) {
+		return new Column(style, x, z, seaLevel, height);
 	}
 
 	private long columnHash(int x, int z) {

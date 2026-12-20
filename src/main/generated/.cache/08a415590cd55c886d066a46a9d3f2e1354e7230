@@ -1,5 +1,5 @@
 // 26.3	-999999999-01-01T00:00:00	Ecoscape/Ecoscape World Generation
-5bd3b01453fb1d1b33c3251263ddc71a0dd82e5d data/ecoscape/worldgen/density_function/overworld/base_density.json
+a5628fc6b19b64b7fbe9e0e25d81454ac178070f data/ecoscape/worldgen/density_function/overworld/base_density.json
 3ce6e00226d787e6f486822ab9cd1ea05ec2ca65 data/ecoscape/worldgen/density_function/overworld/chunk_surface_level.json
 ee04e0ae255733b2415c1be05ddeac6faccc20b1 data/ecoscape/worldgen/density_function/overworld/continents.json
 ea149ac13ec667ea6582cf8b2f94db7eb57b76cd data/ecoscape/worldgen/density_function/overworld/depth.json

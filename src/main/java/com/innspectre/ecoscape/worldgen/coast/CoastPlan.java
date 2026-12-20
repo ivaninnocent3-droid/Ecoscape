@@ -67,7 +67,35 @@ public final class CoastPlan {
 	/** Rock is filled behind the face only down to this far below sea level. */
 	private static final int CLIFF_FILL_BELOW = 12;
 
-	public static final CoastPlan NONE = new CoastPlan(Kind.NONE, 0.0, 0.0, null, null, 0.0, 0.0, 0.0, 0, 0);
+	/** Relief shores: how far behind the beach the land is filled (blocks below the back-shore surface). */
+	private static final double BACK_FILL_DEPTH = 12.0;
+	/** Cliff-foot beach: it rises this many blocks from the waterline to the cliff's foot. */
+	private static final double FOOT_RISE = 2.5;
+	/** Bank: width (blocks) = {@link #BANK_BASE_WIDTH} + {@link #BANK_WIDTH_PER_HEIGHT} × height. */
+	private static final double BANK_BASE_WIDTH = 1.5;
+	private static final double BANK_WIDTH_PER_HEIGHT = 0.35;
+	/** Raised bank tops (near cliffs) come back down to the land over this × the raise + 4 blocks. */
+	private static final double BANK_TAPER_PER_RAISE = 3.0;
+
+	/**
+	 * What a relief map knows about a shore column ({@link ReliefCoast}), for the back of the beach and the beach at
+	 * a cliff's foot. Behind a beach the land is met by dunes, a steep bank, or a blend of the two
+	 * ({@code bankWeight} 0 … 1).
+	 *
+	 * @param beachWidth  blocks from the waterline to the back of the beach
+	 * @param natural     the land's own surface here (absolute y, fractional)
+	 * @param duneWidth   blocks from the back of the beach to where the dunes meet the land
+	 * @param duneHeight  dune crest height above the beach-to-land line, blocks
+	 * @param hummock     0 … 1: local dune height (crests and blowouts)
+	 * @param bankWeight  0 dunes … 1 bank
+	 * @param bankTop     the bank's top (absolute y): the land's height, or higher next to a cliff
+	 * @param footBeach   cliffs: width of the beach in front of the face, blocks (0: the sea at the foot)
+	 */
+	public record Shore(double beachWidth, double natural, double duneWidth, double duneHeight, double hummock,
+			double bankWeight, double bankTop, double footBeach) {
+	}
+
+	public static final CoastPlan NONE = new CoastPlan(Kind.NONE, 0.0, 0.0, null, null, 0.0, 0.0, 0.0, 0, 0, null);
 
 	private final Kind kind;
 	private final double d;
@@ -79,9 +107,11 @@ public final class CoastPlan {
 	private final double beachWidth;
 	private final int seaLevel;
 	private final int maxY;
+	/** Relief shores only ({@code null} for the noise worlds' plans). */
+	private final Shore shore;
 
 	private CoastPlan(Kind kind, double d, double strength, CoastField.Column first, CoastField.Column second,
-			double secondWeight, double top, double beachWidth, int seaLevel, int maxY) {
+			double secondWeight, double top, double beachWidth, int seaLevel, int maxY, Shore shore) {
 		this.kind = kind;
 		this.d = d;
 		this.strength = strength;
@@ -92,11 +122,12 @@ public final class CoastPlan {
 		this.beachWidth = beachWidth;
 		this.seaLevel = seaLevel;
 		this.maxY = maxY;
+		this.shore = shore;
 	}
 
 	/** A cliff column with no known distance (the preview command, which shapes its own strip). */
 	public static CoastPlan cliffOnly(CoastField.Column column) {
-		return new CoastPlan(Kind.CLIFF, 0.0, 1.0, column, null, 0.0, 0.0, 0.0, 0, 0);
+		return new CoastPlan(Kind.CLIFF, 0.0, 1.0, column, null, 0.0, 0.0, 0.0, 0, 0, null);
 	}
 
 	public static CoastPlan compute(CoastField coast, Landness landness, int x, int z, int seaLevel) {
@@ -112,49 +143,73 @@ public final class CoastPlan {
 		}
 		double d = t0 / gradient;
 		double cliffness = coast.cliffness(x, z);
-		return cliffness >= CoastField.CLIFF ? cliff(coast, x, z, seaLevel, d, cliffness)
+		return cliffness >= CoastField.CLIFF ? cliff(coast, x, z, seaLevel, d, cliffness, Double.NaN, null)
 				: beach(coast, x, z, seaLevel, d);
 	}
 
-	private static CoastPlan beach(CoastField coast, int x, int z, int seaLevel, double d) {
-		if (d < -SHORE_OUT) {
-			return NONE;
-		}
-		double width = coast.beachWidth(x, z);
-		if (d > width + BACK_REACH) {
-			return NONE;
-		}
-		return new CoastPlan(Kind.BEACH, d, 0.0, null, null, 0.0, 0.0, width, seaLevel, 0);
+	/**
+	 * The plan for a column whose distance from the coastline ({@code d}), cliffness and cliff height (blocks above
+	 * sea level, before variation) are already known: relief maps ({@link ReliefCoast}).
+	 */
+	public static CoastPlan planned(CoastField coast, int x, int z, int seaLevel, double d, double cliffness,
+			double cliffHeight, Shore shore) {
+		return cliffness >= CoastField.CLIFF ? cliff(coast, x, z, seaLevel, d, cliffness, cliffHeight, shore)
+				: reliefBeach(seaLevel, d, shore);
 	}
 
-	private static CoastPlan cliff(CoastField coast, int x, int z, int seaLevel, double d, double cliffness) {
+	/** The top of the lowest cliff (where cliffness reaches {@link CoastField#CLIFF}) of the given height. */
+	public static double thresholdCliffTop(int seaLevel, double cliffHeight) {
+		return seaLevel + MIN_CLIFF + Math.max(0.0, cliffHeight - MIN_CLIFF) * CLIFF_START;
+	}
+
+	private static CoastPlan beach(CoastField coast, int x, int z, int seaLevel, double d) {
+		double width = coast.beachWidth(x, z);
+		if (d < -SHORE_OUT || d > width + BACK_REACH) {
+			return NONE;
+		}
+		return new CoastPlan(Kind.BEACH, d, 0.0, null, null, 0.0, 0.0, width, seaLevel, 0, null);
+	}
+
+	private static CoastPlan reliefBeach(int seaLevel, double d, Shore shore) {
+		CoastPlan plan = new CoastPlan(Kind.BEACH, d, 0.0, null, null, 0.0, 0.0, shore.beachWidth(), seaLevel, 0,
+				shore);
+		return d < -SHORE_OUT || d > plan.backReach() ? NONE : plan;
+	}
+
+	/** {@code fixedHeight}: the cliff's height, or NaN for the style's own. */
+	private static CoastPlan cliff(CoastField coast, int x, int z, int seaLevel, double d, double cliffness,
+			double fixedHeight, Shore shore) {
 		if (d < -CLIFF_SEAWARD) {
 			return NONE;
 		}
 		CoastField.StyleMix mix = coast.styles(x, z);
 		if (mix == null) {
 			// No styles at all (every one disabled): treat as beach.
-			return beach(coast, x, z, seaLevel, d);
+			return shore != null ? reliefBeach(seaLevel, d, shore) : beach(coast, x, z, seaLevel, d);
 		}
-		CoastField.Column first = coast.column(mix.first(), x, z, seaLevel);
-		CoastField.Column second = mix.secondWeight() > 0.0 ? coast.column(mix.second(), x, z, seaLevel) : null;
+		// A beach in front of the face sets the cliff back: the face and top are measured from the beach's back.
+		double foot = shore == null ? 0.0 : shore.footBeach();
+		double dFace = d - foot;
+		CoastField.Column first = coast.column(mix.first(), x, z, seaLevel, fixedHeight);
+		CoastField.Column second = mix.secondWeight() > 0.0
+				? coast.column(mix.second(), x, z, seaLevel, fixedHeight) : null;
 		double reach = second == null ? first.reach() : Math.max(first.reach(), second.reach());
-		if (d > reach) {
+		if (dFace > reach) {
 			return NONE;
 		}
 		double strength = CLIFF_START + (1.0 - CLIFF_START)
 				* CoastField.smoothstep((cliffness - CoastField.CLIFF) / (CLIFF_FULL - CoastField.CLIFF));
-		double top = first.top(d);
+		double top = first.top(dFace);
 		double height = first.height();
 		if (second != null) {
-			top += mix.secondWeight() * (second.top(d) - top);
+			top += mix.secondWeight() * (second.top(dFace) - top);
 			height = Math.max(height, second.height());
 		}
 		// Lower cliffs where cliffness is low, but never below MIN_CLIFF at the edge.
 		double floor = seaLevel + MIN_CLIFF;
 		top = top <= floor ? top : floor + (top - floor) * strength;
-		return new CoastPlan(Kind.CLIFF, d, strength, first, second, mix.secondWeight(), top, 0.0, seaLevel,
-				seaLevel + (int) Math.ceil(height) + 6);
+		return new CoastPlan(Kind.CLIFF, d, strength, first, second, mix.secondWeight(), top, foot, seaLevel,
+				seaLevel + (int) Math.ceil(height) + 6, shore);
 	}
 
 	public Kind kind() {
@@ -171,9 +226,54 @@ public final class CoastPlan {
 		return first;
 	}
 
-	/** Beach width, for beaches. */
+	/** Beach width: for beaches, and for cliffs the beach at their foot (0: none). */
 	public double beachWidth() {
 		return beachWidth;
+	}
+
+	/** Relief shores: the shore's shape (beach, dunes, bank), or null for noise coasts and open sea. */
+	public Shore shore() {
+		return shore;
+	}
+
+	/** Relief shores: the back-shore's blend (0 dunes … 1 bank), or 1 where there is none. */
+	public double bankWeight() {
+		return shore == null ? 1.0 : shore.bankWeight();
+	}
+
+	/** Relief beaches: whether this column is in the dunes (behind the beach, dune share above half). */
+	public boolean inDunes() {
+		return kind == Kind.BEACH && shore != null && shore.bankWeight() < 0.5 && d > beachWidth
+				&& d <= beachWidth + shore.duneWidth();
+	}
+
+	/** Relief beaches: whether this column is on the bank behind the beach (bank share at least half). */
+	public boolean onBank() {
+		return kind == Kind.BEACH && shore != null && shore.bankWeight() >= 0.5 && d > beachWidth
+				&& d <= beachWidth + bankWidth();
+	}
+
+	/**
+	 * How far inland the block pass lays sand, blocks from the waterline: the beach plus {@code behindBeach} (noise
+	 * worlds), the beach and its dunes, the beach only where a bank backs it, or a cliff's foot beach.
+	 */
+	public double sandReach(double behindBeach) {
+		if (kind == Kind.CLIFF) {
+			return beachWidth > 0.0 ? beachWidth + 1.0 : Double.NEGATIVE_INFINITY;
+		}
+		if (shore == null) {
+			return beachWidth + behindBeach;
+		}
+		return beachWidth + (shore.bankWeight() < 0.5 ? shore.duneWidth() : 1.0);
+	}
+
+	/** The highest sand (absolute y): {@code defaultRise} above sea level, or the dune tops. */
+	public int sandTop(int defaultRise) {
+		if (kind == Kind.BEACH && shore != null && shore.bankWeight() < 0.5) {
+			double back = Math.max(seaLevel + BEACH_RISE, shore.natural());
+			return (int) Math.ceil(back + shore.duneHeight()) + 1;
+		}
+		return seaLevel + defaultRise;
 	}
 
 	/** The density at block height {@code y}, given the terrain's density {@code base} there. */
@@ -198,7 +298,89 @@ public final class CoastPlan {
 		return seaLevel + BEACH_RISE + BACK_SLOPE * behind + 40.0 * steepen * steepen * steepen;
 	}
 
+	/** Relief beaches: how far behind the waterline the back-shore (dunes or bank) ends. */
+	private double backReach() {
+		double bank = bankWidth();
+		double raise = Math.max(0.0, shore.bankTop() - shore.natural());
+		if (raise > 0.0) {
+			bank += BANK_TAPER_PER_RAISE * raise + 4.0;
+		}
+		double back = 0.0;
+		if (shore.bankWeight() < 1.0) {
+			back = shore.duneWidth();
+		}
+		if (shore.bankWeight() > 0.0) {
+			back = Math.max(back, bank);
+		}
+		return beachWidth + back;
+	}
+
+	private double bankWidth() {
+		return BANK_BASE_WIDTH + BANK_WIDTH_PER_HEIGHT * Math.max(0.0, shore.bankTop() - (seaLevel + BEACH_RISE));
+	}
+
+	/** Relief beaches: the surface behind the beach (dunes and bank blended), or NaN past both. */
+	private double backSurface() {
+		double behind = d - beachWidth;
+		double beachBack = seaLevel + BEACH_RISE;
+		double natural = shore.natural();
+		// Dunes: the beach-to-land line, with crests on it (highest midway), hummocky.
+		double dune = natural;
+		boolean inDunes = behind <= shore.duneWidth();
+		if (inDunes) {
+			double t = behind / shore.duneWidth();
+			double line = beachBack + (natural - beachBack) * CoastField.smoothstep(t);
+			dune = line + shore.duneHeight() * shore.hummock() * Math.sin(Math.PI * t);
+		}
+		// Bank: a steep rise from the beach to the bank top, which tapers back to the land if raised.
+		double bankWidth = bankWidth();
+		double top = shore.bankTop();
+		double raise = Math.max(0.0, top - natural);
+		double bank = natural;
+		boolean inBank;
+		if (behind <= bankWidth) {
+			bank = beachBack + (top - beachBack) * CoastField.smoothstep(behind / bankWidth);
+			inBank = true;
+		} else {
+			double taper = BANK_TAPER_PER_RAISE * raise + 4.0;
+			inBank = raise > 0.0 && behind <= bankWidth + taper;
+			if (inBank) {
+				bank = natural + raise * (1.0 - CoastField.smoothstep((behind - bankWidth) / taper));
+			}
+		}
+		double w = shore.bankWeight();
+		if ((!inDunes || w >= 1.0) && (!inBank || w <= 0.0)) {
+			return Double.NaN;
+		}
+		return dune + w * (bank - dune);
+	}
+
+	private float applyReliefBeach(int y, float base) {
+		double surface;
+		if (d <= beachWidth) {
+			surface = beachSurface();
+		} else {
+			surface = backSurface();
+			if (Double.isNaN(surface)) {
+				return base;
+			}
+		}
+		if (y >= surface) {
+			return Math.min(base, OPEN);
+		}
+		double fillTop = surface;
+		double depth = d <= beachWidth ? FILL_DEPTH : BACK_FILL_DEPTH;
+		if (d < -SHORE_OUT + SHORE_FADE) {
+			double f = CoastField.smoothstep((d + SHORE_OUT) / SHORE_FADE);
+			fillTop = surface - (1.0 - f) * 12.0;
+		}
+		return y < fillTop && y >= fillTop - depth ? Math.max(base, ROCK) : base;
+	}
+
 	private float applyBeach(int y, float base) {
+		if (shore != null) {
+			return applyReliefBeach(y, base);
+		}
 		double surface = beachSurface();
 		if (y >= surface) {
 			return Math.min(base, OPEN);
@@ -222,9 +404,19 @@ public final class CoastPlan {
 		if (second != null) {
 			face += secondWeight * (second.face(Math.min(y, maxY)) - face);
 		}
-		if (d < face) {
-			// In front of the face: open from near the sea floor all the way up.
-			return y >= seaLevel - 4 ? Math.min(base, OPEN) : base;
+		double foot = beachWidth;
+		if (d - foot < face) {
+			if (foot <= 0.0) {
+				// In front of the face: open from near the sea floor all the way up.
+				return y >= seaLevel - 4 ? Math.min(base, OPEN) : base;
+			}
+			// A beach at the foot: the shore profile out to sea, rising to the face.
+			double surface = d < 0.0 ? seaLevel + SHORE_SLOPE * d
+					: seaLevel + FOOT_RISE * Math.min(1.0, d / Math.max(foot, 1.0));
+			if (y >= surface) {
+				return Math.min(base, OPEN);
+			}
+			return y >= surface - FILL_DEPTH ? Math.max(base, ROCK) : base;
 		}
 		return y < top && y >= seaLevel - CLIFF_FILL_BELOW ? Math.max(base, ROCK) : base;
 	}

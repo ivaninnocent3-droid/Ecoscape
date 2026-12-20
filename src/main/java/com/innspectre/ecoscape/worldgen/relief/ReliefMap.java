@@ -18,24 +18,28 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 /**
- * A finite world's relief (see {@link ReliefBuilder}): terrain height at every block column, plus the biome
- * parameters that follow from it (continentalness from distance to the coast and sea depth, erosion from local
- * relief). Periodic: every lookup wraps with the world.
+ * A finite world's relief (see {@link ReliefBuilder}): terrain height at every block column, its rivers and lakes,
+ * biome erosion from local relief, and what the coast needs ({@link com.innspectre.ecoscape.worldgen.coast.ReliefCoast}
+ * turns it into cliffs, beaches and continentalness): distance to the coast, how high the land near it is, headlands
+ * and bays, river mouths. Periodic: every lookup wraps with the world.
  *
  * <p>Built once per world layout and kept in memory; also cached on disk under {@code <game dir>/ecoscape/relief/}
  * (see {@link #setCacheDirectory}) since a build takes a while.
  */
 public final class ReliefMap {
 	/** Bump when the builder's output changes, so old disk caches are ignored. */
-	private static final int BUILD_VERSION = 4;
+	private static final int BUILD_VERSION = 5;
 	private static final int CACHE_MAGIC = 0x45524D50;
-	/** Blocks inland at which landness reaches 1 (mid-inland continentalness). */
-	private static final double INLAND_BLOCKS = 500.0;
-	/** Low shores (height below {@link #SHORE_HEIGHT}) up to this far inland are in the coast band (beaches). */
-	private static final double SHORE_BLOCKS = 40.0;
-	private static final double SHORE_HEIGHT = 8.0;
 	/** Erosion window radius in cells (±40 blocks). */
 	private static final int RELIEF_RADIUS = 5;
+	/** Coast height: the highest land within this many cells (±24 blocks), then blurred along the coast. */
+	private static final int COAST_TOP_RADIUS = 3;
+	/** Land share window radius in cells (±48 blocks): headlands have little land around them, bays a lot. */
+	private static final int LAND_SHARE_RADIUS = 6;
+	/** Sea share window radius in cells (±112 blocks): how open to the sea a shore is. */
+	private static final int EXPOSURE_RADIUS = 14;
+	/** River influence fades out this many cells from a river. */
+	private static final float RIVER_NEAR_CELLS = 4.0F;
 
 	private final int nx;
 	private final int nz;
@@ -47,8 +51,18 @@ public final class ReliefMap {
 	private final float[] height;
 	/** Signed distance to the coast in cells: positive on land, negative at sea. */
 	private final float[] coast;
-	/** Vanilla-style erosion (-1 rugged … 1 flat). */
+	/** Signed coast distance (cells), lightly blurred so the coastline it traces is smooth. */
+	private final float[] coastSmooth;
+	/** Vanilla-style erosion (-1 rugged … 1 flat), from the relief of the land only (a sea cliff isn't rugged land). */
 	private final float[] erosion;
+	/** How high the land near each cell is (blocks): the height a sea cliff there would have. */
+	private final float[] coastTop;
+	/** Share of land around each cell, 0 … 1. */
+	private final float[] landShare;
+	/** Share of sea within {@link #EXPOSURE_RADIUS} cells, 0 … 1. */
+	private final float[] seaShare;
+	/** 1 on river cells, 0 from {@link #RIVER_NEAR_CELLS} away. */
+	private final float[] riverNear;
 
 	/** Rivers and lakes (built from the heights). */
 	private final RiverNetwork rivers;
@@ -73,13 +87,32 @@ public final class ReliefMap {
 		for (int k = 0; k < height.length; k++) {
 			coast[k] = land[k] ? toSea[k] - 0.5F : 0.5F - toLand[k];
 		}
-		float[] range = Grids.localRange(height, nx, nz, RELIEF_RADIUS);
+		this.coastSmooth = Grids.boxBlur(coast, nx, nz, 1, true);
+		float[] range = Grids.localRange(height, nx, nz, RELIEF_RADIUS, land);
 		this.erosion = new float[height.length];
 		for (int k = 0; k < height.length; k++) {
 			double e = 0.6 - range[k] / 45.0 - Math.max(0.0, height[k] - 100.0) / 150.0;
 			erosion[k] = (float) Math.clamp(e, -1.0, 1.0);
 		}
+		float[] above = new float[height.length];
+		float[] landFloat = new float[height.length];
+		for (int k = 0; k < height.length; k++) {
+			above[k] = Math.max(0.0F, height[k]);
+			landFloat[k] = land[k] ? 1.0F : 0.0F;
+		}
+		this.coastTop = Grids.blur(Grids.maxFilter(above, nx, nz, COAST_TOP_RADIUS), nx, nz, 2, 2, true);
+		this.landShare = Grids.boxBlur(landFloat, nx, nz, LAND_SHARE_RADIUS, true);
+		float[] wideLand = Grids.boxBlur(landFloat, nx, nz, EXPOSURE_RADIUS, true);
+		this.seaShare = new float[height.length];
+		for (int k = 0; k < height.length; k++) {
+			seaShare[k] = 1.0F - wideLand[k];
+		}
 		this.rivers = new RiverNetwork(this, height, nx, nz, period, seed);
+		float[] toRiver = Grids.distance(rivers.riverCells, nx, nz, true);
+		this.riverNear = new float[height.length];
+		for (int k = 0; k < height.length; k++) {
+			riverNear[k] = Math.clamp(1.0F - toRiver[k] / RIVER_NEAR_CELLS, 0.0F, 1.0F);
+		}
 	}
 
 	/** The rivers and lakes of this map. */
@@ -106,24 +139,34 @@ public final class ReliefMap {
 		return cubic(rows[0], rows[1], rows[2], rows[3], fv);
 	}
 
-	/**
-	 * Landness (as {@link com.innspectre.ecoscape.worldgen.continent.ContinentalnessProfile} reads it) at
-	 * {@code (x, z)}: from the distance to the coast on land (low shores dip into the coast band, so they get
-	 * beaches), from the depth at sea.
-	 */
-	public double landness(int x, int z) {
-		double h = bilinear(height, x, z);
-		double d = bilinear(coast, x, z) * Math.min(cellX, cellZ);
-		if (d <= 0.0) {
-			return -0.125 + 0.011 * Math.min(h, 0.0);
-		}
-		double lowShore = Math.clamp((SHORE_HEIGHT - h) / 4.0, 0.0, 1.0) * Math.clamp(1.0 - d / SHORE_BLOCKS, 0.0, 1.0);
-		return d / INLAND_BLOCKS - 0.12 * lowShore;
-	}
-
 	/** Biome erosion at {@code (x, z)}. */
 	public double erosion(int x, int z) {
 		return bilinear(erosion, x, z);
+	}
+
+	/** Signed distance to the coastline in blocks (positive on land), smooth. */
+	public double coastDistance(int x, int z) {
+		return bilinear(coastSmooth, x, z) * Math.min(cellX, cellZ);
+	}
+
+	/** How high the land near {@code (x, z)} rises, blocks above sea level (the height for a sea cliff here). */
+	public double coastTop(int x, int z) {
+		return bilinear(coastTop, x, z);
+	}
+
+	/** Share of land around {@code (x, z)} (±48 blocks): low on headlands, high in bays. */
+	public double landShare(int x, int z) {
+		return bilinear(landShare, x, z);
+	}
+
+	/** Share of sea within ±112 blocks of {@code (x, z)}: about 0.5 on an open straight coast, low in inlets. */
+	public double seaShare(int x, int z) {
+		return bilinear(seaShare, x, z);
+	}
+
+	/** 1 on a river, falling to 0 a few cells away (river mouths get beaches, not cliffs). */
+	public double riverNear(int x, int z) {
+		return bilinear(riverNear, x, z);
 	}
 
 	private double bilinear(float[] grid, int x, int z) {

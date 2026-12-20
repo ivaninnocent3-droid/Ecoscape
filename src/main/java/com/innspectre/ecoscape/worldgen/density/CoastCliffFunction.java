@@ -2,6 +2,7 @@ package com.innspectre.ecoscape.worldgen.density;
 
 import com.innspectre.ecoscape.Ecoscape;
 import com.innspectre.ecoscape.worldgen.coast.CoastPlan;
+import com.innspectre.ecoscape.worldgen.coast.ReliefCoast;
 import com.innspectre.ecoscape.worldgen.continent.ContinentField;
 import com.innspectre.ecoscape.worldgen.continent.ContinentalnessProfile;
 import com.mojang.serialization.Codec;
@@ -24,6 +25,9 @@ import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
  * lets it set each block: forced rock, forced open, or {@code input} unchanged, so inland terrain stays as it is.
  * It isn't interpolated like vanilla's terrain (4 × 8 × 4 cells), so ledges and notches are exact to the block.
  * Mushroom islands are left alone (their continentalness is below the profile, so they are never measured).
+ *
+ * <p>With a relief map (finite worlds) the plan comes from the relief's own coast instead ({@link ReliefCoast}):
+ * cliffs on high coasts, beaches on low ones.
  */
 public record CoastCliffFunction(DensityFunction input, DensityFunction continents, int seaLevel)
 		implements DensityFunction {
@@ -37,13 +41,11 @@ public record CoastCliffFunction(DensityFunction input, DensityFunction continen
 	public DensitySampler compileSampler(DensityFunction.CompileContext context) {
 		DensitySampler continentSampler = continents.compileSampler(context);
 		ContinentField field = ContinentMapFunction.fieldOf(continentSampler);
+		ReliefCoast reliefCoast = ContinentMapFunction.reliefCoastOf(continentSampler);
 		if (field == null) {
 			Ecoscape.LOGGER.warn("ecoscape:coast_cliffs: 'continents' is not a continent map; no cliffs.");
-		} else if (ContinentMapFunction.reliefOf(continentSampler) != null) {
-			// Finite worlds with a relief map: the coasts are real ones; cliffs on them are still to come.
-			field = null;
 		}
-		return new Sampler(input.compileSampler(context), continentSampler, field, seaLevel);
+		return new Sampler(input.compileSampler(context), continentSampler, field, reliefCoast, seaLevel);
 	}
 
 	@Override
@@ -70,8 +72,9 @@ public record CoastCliffFunction(DensityFunction input, DensityFunction continen
 		return CODEC;
 	}
 
-	private record Sampler(DensitySampler input, DensitySampler continents, ContinentField field, int seaLevel)
-			implements DensitySampler {
+	/** {@code reliefCoast}: the relief map's coast (finite worlds), used instead of measuring the continent map. */
+	private record Sampler(DensitySampler input, DensitySampler continents, ContinentField field,
+			ReliefCoast reliefCoast, int seaLevel) implements DensitySampler {
 		@Override
 		public void sampleVolume(SamplerContext context, DensityBuffer outputBuffer, DensityVolume volume) {
 			input.sampleVolume(context, outputBuffer, volume);
@@ -108,9 +111,10 @@ public record CoastCliffFunction(DensityFunction input, DensityFunction continen
 			if (cache.owner[slot] == this && cache.keys[slot] == key) {
 				return cache.plans[slot];
 			}
-			CoastPlan plan = CoastPlan.compute(field.coast(),
-					(px, pz) -> ContinentalnessProfile.landness(continents.sampleValue(context, px, 0, pz)), x, z,
-					seaLevel);
+			CoastPlan plan = reliefCoast != null ? reliefCoast.plan(x, z, seaLevel)
+					: CoastPlan.compute(field.coast(),
+							(px, pz) -> ContinentalnessProfile.landness(continents.sampleValue(context, px, 0, pz)), x,
+							z, seaLevel);
 			cache.owner[slot] = this;
 			cache.keys[slot] = key;
 			cache.plans[slot] = plan;

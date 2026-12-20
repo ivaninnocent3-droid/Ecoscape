@@ -111,21 +111,35 @@ final class Grids {
 		return d;
 	}
 
-	/** Max minus min over a (2r+1)² square around each cell (wrapped). */
-	static float[] localRange(float[] a, int w, int h, int r) {
+	/**
+	 * Max minus min over a (2r+1)² square around each cell (wrapped), counting only cells where {@code mask} is true
+	 * (0 where the square holds none); cells outside the mask get the plain range.
+	 */
+	static float[] localRange(float[] a, int w, int h, int r, boolean[] mask) {
 		float[] maxRow = new float[a.length];
 		float[] minRow = new float[a.length];
+		float[] maxAll = new float[a.length];
+		float[] minAll = new float[a.length];
 		IntStream.range(0, h).parallel().forEach(y -> {
 			for (int x = 0; x < w; x++) {
 				float mx = Float.NEGATIVE_INFINITY;
 				float mn = Float.POSITIVE_INFINITY;
+				float ax = Float.NEGATIVE_INFINITY;
+				float an = Float.POSITIVE_INFINITY;
 				for (int k = -r; k <= r; k++) {
-					float v = a[y * w + wrap(x + k, w)];
-					mx = Math.max(mx, v);
-					mn = Math.min(mn, v);
+					int j = y * w + wrap(x + k, w);
+					float v = a[j];
+					ax = Math.max(ax, v);
+					an = Math.min(an, v);
+					if (mask[j]) {
+						mx = Math.max(mx, v);
+						mn = Math.min(mn, v);
+					}
 				}
 				maxRow[y * w + x] = mx;
 				minRow[y * w + x] = mn;
+				maxAll[y * w + x] = ax;
+				minAll[y * w + x] = an;
 			}
 		});
 		float[] out = new float[a.length];
@@ -133,12 +147,42 @@ final class Grids {
 			for (int x = 0; x < w; x++) {
 				float mx = Float.NEGATIVE_INFINITY;
 				float mn = Float.POSITIVE_INFINITY;
+				float ax = Float.NEGATIVE_INFINITY;
+				float an = Float.POSITIVE_INFINITY;
 				for (int k = -r; k <= r; k++) {
 					int j = wrap(y + k, h) * w + x;
 					mx = Math.max(mx, maxRow[j]);
 					mn = Math.min(mn, minRow[j]);
+					ax = Math.max(ax, maxAll[j]);
+					an = Math.min(an, minAll[j]);
 				}
-				out[y * w + x] = mx - mn;
+				int i = y * w + x;
+				out[i] = !mask[i] ? ax - an : mx >= mn ? mx - mn : 0.0F;
+			}
+		});
+		return out;
+	}
+
+	/** Maximum over a (2r+1)² square around each cell (wrapped). */
+	static float[] maxFilter(float[] a, int w, int h, int r) {
+		float[] row = new float[a.length];
+		IntStream.range(0, h).parallel().forEach(y -> {
+			for (int x = 0; x < w; x++) {
+				float mx = Float.NEGATIVE_INFINITY;
+				for (int k = -r; k <= r; k++) {
+					mx = Math.max(mx, a[y * w + wrap(x + k, w)]);
+				}
+				row[y * w + x] = mx;
+			}
+		});
+		float[] out = new float[a.length];
+		IntStream.range(0, h).parallel().forEach(y -> {
+			for (int x = 0; x < w; x++) {
+				float mx = Float.NEGATIVE_INFINITY;
+				for (int k = -r; k <= r; k++) {
+					mx = Math.max(mx, row[wrap(y + k, h) * w + x]);
+				}
+				out[y * w + x] = mx;
 			}
 		});
 		return out;

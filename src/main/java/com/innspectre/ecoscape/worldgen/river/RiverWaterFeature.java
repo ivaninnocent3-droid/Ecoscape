@@ -147,7 +147,7 @@ public final class RiverWaterFeature implements Feature {
 	}
 
 	private static boolean isNaturalGround(BlockState state) {
-		return state.is(BlockTags.DIRT) || state.is(BlockTags.SAND) || state.is(Blocks.GRAVEL)
+		return state.is(BlockTags.SUBSTRATE_OVERWORLD) || state.is(BlockTags.SAND) || state.is(Blocks.GRAVEL)
 				|| state.is(BlockTags.BASE_STONE_OVERWORLD) || state.is(Blocks.CLAY)
 				|| state.is(BlockTags.TERRACOTTA) || state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.SANDSTONE);
 	}

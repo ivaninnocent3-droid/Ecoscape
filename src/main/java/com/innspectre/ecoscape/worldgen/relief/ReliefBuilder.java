@@ -64,6 +64,10 @@ final class ReliefBuilder {
 
 	/** The smallest world (cells per axis) the builder works on: two pieces. */
 	static final int MIN_CELLS = 2 * P;
+	/** Sea patches smaller than this (cells; 5000 ≈ 560 blocks square) cut off from the ocean are filled. */
+	static final int ENCLOSED_SEA_CELLS = 5000;
+	/** Height of filled hollows, blocks above sea level. */
+	static final float FILLED_HEIGHT = 1.0F;
 
 	private ReliefBuilder() {
 	}
@@ -128,7 +132,9 @@ final class ReliefBuilder {
 				? FlowErosion.erode(e, nx, nz, EROSION_K, EROSION_PASSES)
 				: new float[nx * nz];
 
-		// 6. Sea floor.
+		// 6. Basins below sea level with no way to the open sea become low land (the game would flood them with sea
+		// water at sea level: ponds ringed by beaches). Then the sea floor.
+		fillEnclosedSea(e, nx, nz);
 		boolean[] isLand = new boolean[nx * nz];
 		for (int k = 0; k < e.length; k++) {
 			isLand[k] = e[k] > 0.5F;
@@ -140,6 +146,45 @@ final class ReliefBuilder {
 			}
 		}
 		return new Result(nx, nz, e, styles, styleNames, drainage);
+	}
+
+	/**
+	 * Raises every connected patch of sea (height ≤ 0.5, 4-connected, wrapped) smaller than {@link #ENCLOSED_SEA_CELLS}
+	 * to {@link #FILLED_HEIGHT}: inland hollows below sea level, cut off from the ocean.
+	 */
+	static void fillEnclosedSea(float[] e, int nx, int nz) {
+		int n = nx * nz;
+		boolean[] seen = new boolean[n];
+		int[] stack = new int[n];
+		int[] members = new int[n];
+		for (int start = 0; start < n; start++) {
+			if (seen[start] || e[start] > 0.5F) {
+				continue;
+			}
+			int size = 0;
+			int top = 0;
+			stack[top++] = start;
+			seen[start] = true;
+			while (top > 0) {
+				int k = stack[--top];
+				members[size++] = k;
+				int x = k % nx;
+				int y = k / nx;
+				int[] around = {y * nx + Grids.wrap(x + 1, nx), y * nx + Grids.wrap(x - 1, nx),
+						Grids.wrap(y + 1, nz) * nx + x, Grids.wrap(y - 1, nz) * nx + x};
+				for (int m : around) {
+					if (!seen[m] && e[m] <= 0.5F) {
+						seen[m] = true;
+						stack[top++] = m;
+					}
+				}
+			}
+			if (size < ENCLOSED_SEA_CELLS) {
+				for (int i = 0; i < size; i++) {
+					e[members[i]] = FILLED_HEIGHT;
+				}
+			}
+		}
 	}
 
 	// ------------------------------------------------------------------ regions

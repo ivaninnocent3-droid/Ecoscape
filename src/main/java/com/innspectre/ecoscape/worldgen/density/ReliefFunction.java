@@ -1,6 +1,7 @@
 package com.innspectre.ecoscape.worldgen.density;
 
 import com.innspectre.ecoscape.Ecoscape;
+import com.innspectre.ecoscape.worldgen.coast.ReliefCoast;
 import com.innspectre.ecoscape.worldgen.relief.ReliefMap;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
@@ -26,9 +27,9 @@ import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
  *   <li>{@code factor}: terrain factor, high on lowland (the heightmap rules), lower on mountains (more 3D noise
  *   crags);</li>
  *   <li>{@code jaggedness}: 0 (the relief has its own peaks);</li>
- *   <li>{@code erosion}: biome erosion from local relief;</li>
+ *   <li>{@code erosion}: biome erosion from local relief (vanilla's beach value on beaches);</li>
  *   <li>{@code weirdness}: {@code fallback} (the ridge noise) moved out of the narrow band around 0 where vanilla
- *   puts river biomes, as the relief has no rivers yet.</li>
+ *   puts river biomes (the relief carves its own rivers), and into the low slice on beaches.</li>
  * </ul>
  */
 public record ReliefFunction(Mode mode, DensityFunction fallback, DensityFunction continents)
@@ -41,6 +42,9 @@ public record ReliefFunction(Mode mode, DensityFunction fallback, DensityFunctio
 
 	/** Vanilla's river-biome band: |weirdness| below this. */
 	private static final float RIVER_BAND = 0.05F;
+	/** Beaches: |weirdness| in vanilla's low slice (0.05 … 0.267). */
+	private static final float BEACH_WEIRDNESS_MIN = 0.07F;
+	private static final float BEACH_WEIRDNESS_SPAN = 0.18F;
 	private static final float LOWLAND_FACTOR = 6.0F;
 	private static final float MOUNTAIN_FACTOR = 3.5F;
 
@@ -80,7 +84,7 @@ public record ReliefFunction(Mode mode, DensityFunction fallback, DensityFunctio
 		if (relief == null) {
 			return fallbackSampler;
 		}
-		return new Sampler(mode, relief, fallbackSampler);
+		return new Sampler(mode, relief, ContinentMapFunction.reliefCoastOf(continentSampler), fallbackSampler);
 	}
 
 	@Override
@@ -106,7 +110,8 @@ public record ReliefFunction(Mode mode, DensityFunction fallback, DensityFunctio
 		return CODEC;
 	}
 
-	private record Sampler(Mode mode, ReliefMap relief, DensitySampler fallback) implements DensitySampler {
+	private record Sampler(Mode mode, ReliefMap relief, ReliefCoast coast, DensitySampler fallback)
+			implements DensitySampler {
 		@Override
 		public void sampleVolume(SamplerContext context, DensityBuffer outputBuffer, DensityVolume volume) {
 			int index = 0;
@@ -134,11 +139,22 @@ public record ReliefFunction(Mode mode, DensityFunction fallback, DensityFunctio
 					yield (float) (LOWLAND_FACTOR + mountain * (MOUNTAIN_FACTOR - LOWLAND_FACTOR));
 				}
 				case JAGGEDNESS -> 0.0F;
-				case EROSION -> (float) relief.erosion(x, z);
+				case EROSION -> {
+					double e = relief.erosion(x, z);
+					double beach = coast == null ? 0.0 : coast.beachness(x, z);
+					yield (float) (e + beach * (ReliefCoast.BEACH_EROSION - e));
+				}
 				case WEIRDNESS -> {
 					float w = fallback.sampleValue(context, x, y, z);
-					float a = Math.abs(w);
-					yield a >= 1.0F ? w : Math.copySign(RIVER_BAND + a * (1.0F - RIVER_BAND), w);
+					float a = Math.min(Math.abs(w), 1.0F);
+					float out = Math.copySign(RIVER_BAND + a * (1.0F - RIVER_BAND), w);
+					double beach = coast == null ? 0.0 : coast.beachness(x, z);
+					if (beach > 0.0) {
+						// Beaches: into the low slice, where vanilla's coast band is beach whatever the weirdness's sign.
+						float low = Math.copySign(BEACH_WEIRDNESS_MIN + a * BEACH_WEIRDNESS_SPAN, w);
+						out += (float) (beach * (low - out));
+					}
+					yield out;
 				}
 			};
 		}
