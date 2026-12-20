@@ -88,8 +88,25 @@ public final class ReliefCoast {
 	private static final double DUNE_MIN_HEIGHT = 2.0;
 	private static final double DUNE_HEIGHT_SPAN = 4.0;
 	private static final double DUNE_SCALE = 14.0;
-	/** Cliffs: the beach at their foot is the full beach width at cliffness {@link CoastField#CLIFF}, gone by + this. */
-	private static final double FOOT_FADE = 0.2;
+	/**
+	 * Foreshore (what lies in front of the land edge), chosen per stretch of coast from a {@link #FORE_SCALE} noise u
+	 * (0 … 1): low coasts are beach below {@link #LOW_ROCKS}, rocks above; cliffs are beach below
+	 * {@link #CLIFF_BEACH}, rocks below {@link #CLIFF_OPEN}, open water above, both shifted down by up to
+	 * {@link #EXPOSED_SHIFT} on exposed coasts (more rock and open water). Shares blend over {@link #FORE_BLEND} of u,
+	 * so widths change gradually along the coast. River mouths are always beach.
+	 */
+	private static final double FORE_SCALE = 350.0;
+	private static final double FORE_SPREAD = 0.9;
+	private static final double LOW_ROCKS = 0.75;
+	private static final double CLIFF_BEACH = 0.6;
+	private static final double CLIFF_OPEN = 0.86;
+	private static final double EXPOSED_SHIFT = 0.12;
+	private static final double FORE_BLEND = 0.1;
+	/** Rock platforms: 4–12 blocks wide. */
+	private static final double ROCK_MIN_WIDTH = 4.0;
+	private static final double ROCK_WIDTH_SPAN = 8.0;
+	/** Erosion on rock platforms (vanilla's stony shore band, index 1). */
+	public static final double STONY_EROSION = -0.55;
 	/** Behind a bank the beach biome stops within this many blocks. */
 	private static final double BANK_BLEND = 2.0;
 	/** Inland landness: blocks inland per unit. */
@@ -103,6 +120,8 @@ public final class ReliefCoast {
 	private final PeriodicGradientNoise bankNoise;
 	private final PeriodicGradientNoise duneNoise;
 	private final PeriodicGradientNoise duneWidthNoise;
+	private final PeriodicGradientNoise foreNoise;
+	private final PeriodicGradientNoise rockWidthNoise;
 
 	public ReliefCoast(ReliefMap relief, CoastField coast, long seed, WorldPeriod period) {
 		this.relief = relief;
@@ -112,6 +131,8 @@ public final class ReliefCoast {
 		this.bankNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 97), 400.0, period);
 		this.duneNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 101), DUNE_SCALE, period);
 		this.duneWidthNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 103), 160.0, period);
+		this.foreNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 109), FORE_SCALE, period);
+		this.rockWidthNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 113), 60.0, period);
 	}
 
 	/** Distance from the coastline, blocks, positive inland. */
@@ -183,17 +204,75 @@ public final class ReliefCoast {
 		int az = anchorZ(anchor);
 		double cliffness = cliffnessAt(ax, az);
 		double cliffHeight = cliffHeightAt(ax, az);
-		double width = beachWidth(x, z);
+		double[] fore = foreshore(ax, az, cliffness);
+		double width = foreshoreWidth(x, z, ax, az, fore);
+		double rockShare = rockShare(fore);
 		double natural = seaLevel + 0.5 + relief.height(x, z);
 		double nearCliff = nearCliff(cliffness);
 		double bankTop = natural
 				+ nearCliff * Math.max(0.0, CoastPlan.thresholdCliffTop(seaLevel, cliffHeight) - natural);
 		double hummock = Math.clamp(0.6 + 0.7 * duneNoise.sample(x, z), 0.1, 1.0);
-		double foot = cliffness >= CoastField.CLIFF
-				? width * (1.0 - CoastField.smoothstep((cliffness - CoastField.CLIFF) / FOOT_FADE)) : 0.0;
+		// Dunes need sand: behind rocks the land edge is a bank.
+		double bankWeight = Math.max(bankWeightAt(ax, az, cliffness),
+				CoastField.smoothstep((rockShare - 0.3) / 0.4));
 		CoastPlan.Shore shore = new CoastPlan.Shore(width, natural, duneWidth(x, z),
-				DUNE_MIN_HEIGHT + DUNE_HEIGHT_SPAN * openness(x, z), hummock, bankWeightAt(ax, az, cliffness), bankTop, foot);
+				DUNE_MIN_HEIGHT + DUNE_HEIGHT_SPAN * openness(x, z), hummock, bankWeight, bankTop, rockShare);
 		return CoastPlan.planned(coast, x, z, seaLevel, d, cliffness, cliffHeight, shore);
+	}
+
+	/** The foreshore at a coastline point: shares of beach, rocks and open water (summing to 1). */
+	private double[] foreshore(int ax, int az, double cliffness) {
+		double u = Math.clamp(0.5 + FORE_SPREAD * foreNoise.sample(ax, az), 0.0, 1.0);
+		double shift = EXPOSED_SHIFT * openness(ax, az);
+		double lowBeach = 1.0 - above(u, LOW_ROCKS);
+		double cliffBeach = 1.0 - above(u, CLIFF_BEACH - shift);
+		double cliffOpen = above(u, CLIFF_OPEN - shift);
+		// Low coasts become cliffs as cliffness passes the threshold; blend across it so widths don't jump.
+		double c = CoastField.smoothstep((cliffness - CoastField.CLIFF + 0.1) / 0.2);
+		double beach = lowBeach + c * (cliffBeach - lowBeach);
+		double open = c * cliffOpen;
+		double river = CoastField.smoothstep((relief.riverNear(ax, az) - 0.3) / 0.4);
+		beach += (1.0 - beach) * river;
+		open *= 1.0 - river;
+		double rocks = Math.max(0.0, 1.0 - beach - open);
+		return new double[] {beach, rocks, open};
+	}
+
+	private static double above(double u, double threshold) {
+		return CoastField.smoothstep((u - threshold) / FORE_BLEND + 0.5);
+	}
+
+	/** Width of the foreshore (blocks): the beach's width, a rock platform's, or nothing for open water. */
+	private double foreshoreWidth(int x, int z, int ax, int az, double[] fore) {
+		double rocks = ROCK_MIN_WIDTH + ROCK_WIDTH_SPAN * (0.5 + 0.5 * Math.clamp(1.6 * rockWidthNoise.sample(ax, az),
+				-1.0, 1.0));
+		return fore[0] * beachWidth(x, z) + fore[1] * rocks;
+	}
+
+	/** Width of the foreshore (beach or rock platform) in front of the land edge at {@code (x, z)}, blocks. */
+	public double foreshoreWidth(int x, int z) {
+		long anchor = anchor(x, z, distance(x, z));
+		int ax = anchorX(anchor);
+		int az = anchorZ(anchor);
+		return foreshoreWidth(x, z, ax, az, foreshore(ax, az, cliffnessAt(ax, az)));
+	}
+
+	/** 0 sand … 1 rock, among the foreshore's beach and rocks. */
+	private static double rockShare(double[] fore) {
+		double solid = fore[0] + fore[1];
+		return solid > 1.0e-6 ? fore[1] / solid : 0.0;
+	}
+
+	/**
+	 * The erosion the biome map should have on this column's shore: the beach band on sand, the stony shore band on
+	 * rock platforms (blended by their shares). Weighted by {@link #beachness} where used.
+	 */
+	public double shoreErosion(int x, int z) {
+		long anchor = anchor(x, z, distance(x, z));
+		int ax = anchorX(anchor);
+		int az = anchorZ(anchor);
+		double rock = rockShare(foreshore(ax, az, cliffnessAt(ax, az)));
+		return BEACH_EROSION + (STONY_EROSION - BEACH_EROSION) * rock;
 	}
 
 	/** 0 … 1: how open to the sea the shore is (sea share {@link #SHELTERED} … {@link #EXPOSED}). */
@@ -229,8 +308,12 @@ public final class ReliefCoast {
 	 * then fading over {@link #BEACH_BLEND}; behind a bank it stops within {@link #BANK_BLEND}.
 	 */
 	private double beachBehind(int x, int z, double d, long anchor, double cliffness) {
-		boolean dunes = bankWeightAt(anchorX(anchor), anchorZ(anchor), cliffness) < 0.5;
-		double end = beachWidth(x, z) + (dunes ? duneWidth(x, z) : 0.0);
+		int ax = anchorX(anchor);
+		int az = anchorZ(anchor);
+		double[] fore = foreshore(ax, az, cliffness);
+		double rock = rockShare(fore);
+		boolean dunes = rock < 0.5 && bankWeightAt(ax, az, cliffness) < 0.5;
+		double end = foreshoreWidth(x, z, ax, az, fore) + (dunes ? duneWidth(x, z) : 0.0);
 		return 1.0 - CoastField.smoothstep((d - end) / (dunes ? BEACH_BLEND : BANK_BLEND));
 	}
 

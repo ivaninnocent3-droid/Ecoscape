@@ -142,7 +142,11 @@ public record ReliefFunction(Mode mode, DensityFunction fallback, DensityFunctio
 				case EROSION -> {
 					double e = relief.erosion(x, z);
 					double beach = coast == null ? 0.0 : coast.beachness(x, z);
-					yield (float) (e + beach * (ReliefCoast.BEACH_EROSION - e));
+					if (beach <= 0.0) {
+						yield (float) e;
+					}
+					// Sand beaches into the beach band, rock platforms into the stony shore band.
+					yield (float) (e + beach * (coast.shoreErosion(x, z) - e));
 				}
 				case WEIRDNESS -> {
 					float w = fallback.sampleValue(context, x, y, z);

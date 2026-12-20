@@ -28,7 +28,7 @@ import java.util.zip.GZIPOutputStream;
  */
 public final class ReliefMap {
 	/** Bump when the builder's output changes, so old disk caches are ignored. */
-	private static final int BUILD_VERSION = 5;
+	private static final int BUILD_VERSION = 7;
 	private static final int CACHE_MAGIC = 0x45524D50;
 	/** Erosion window radius in cells (±40 blocks). */
 	private static final int RELIEF_RADIUS = 5;

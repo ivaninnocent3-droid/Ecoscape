@@ -37,6 +37,8 @@ public final class RiverWaterFeature implements Feature {
 			Ecoscape.id("river_water"));
 	public static final ResourceKey<PlacedFeature> PLACED_FEATURE_KEY = ResourceKey.create(Registries.PLACED_FEATURE,
 			Ecoscape.id("river_water"));
+	/** Mud flats: ground up to this many blocks above the estuary's water. */
+	private static final int MUDFLAT_ABOVE = 2;
 	/** How far below the water's top the fill may reach (deepest channel 5, lakes deeper). */
 	private static final int MAX_FILL = 48;
 
@@ -75,10 +77,14 @@ public final class RiverWaterFeature implements Feature {
 				RiverNetwork.Column column = rivers.column(x, z, seaLevel);
 				tops[dz * 16 + dx] = Integer.MIN_VALUE;
 				if (!column.water) {
+					if (column.mudflat) {
+						changed |= mudflat(level, pos, x, z, column.mudflatTop, minY, random);
+					}
 					continue;
 				}
 				int top = column.waterTop;
 				boolean lake = column.lake;
+				boolean estuary = column.estuary;
 				float across = column.across;
 				float steep = column.steep;
 				int filled = 0;
@@ -94,7 +100,7 @@ public final class RiverWaterFeature implements Feature {
 						continue;
 					}
 					if (filled > 0 || y < top - 1) {
-						Block bed = bed(lake, across, steep, top - y, random);
+						Block bed = bed(lake, estuary, across, steep, top - y, random);
 						if (bed != null && isNaturalGround(state)) {
 							level.setBlock(pos, bed.defaultBlockState(), 2);
 						}
@@ -127,10 +133,53 @@ public final class RiverWaterFeature implements Feature {
 		return changed;
 	}
 
+	/**
+	 * An estuary bank by the water: the top two blocks of natural ground within a few blocks above the water become mud
+	 * (some sand and clay), and the grass on it goes.
+	 */
+	private static boolean mudflat(WorldGenLevel level, BlockPos.MutableBlockPos pos, int x, int z, int waterTop,
+			int minY, RandomSource random) {
+		// From just above the highest mud flat down: the ground's surface must be below the start (open above it).
+		boolean open = false;
+		for (int y = waterTop + MUDFLAT_ABOVE + 1; y >= Math.max(minY, waterTop - 4); y--) {
+			BlockState state = level.getBlockState(pos.set(x, y, z));
+			if (state.isAir() || !state.getFluidState().isEmpty() || state.canBeReplaced()) {
+				if (!state.isAir() && state.getFluidState().isEmpty()) {
+					level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
+				}
+				open = true;
+				continue;
+			}
+			if (!open || !isNaturalGround(state)) {
+				return false;
+			}
+			boolean changed = false;
+			for (int k = 0; k < 2; k++) {
+				BlockState at = level.getBlockState(pos.set(x, y - k, z));
+				if (!isNaturalGround(at)) {
+					break;
+				}
+				float roll = random.nextFloat();
+				Block block = roll < 0.7F ? Blocks.MUD : roll < 0.9F ? Blocks.SAND : Blocks.CLAY;
+				changed |= level.setBlock(pos, block.defaultBlockState(), 2);
+			}
+			return changed;
+		}
+		return false;
+	}
+
 	/** The bed block for water this deep: gravel in fast upland streams, sand and gravel in lowland rivers, clay and
-	 * mud in lakes and slow water; {@code null} keeps what is there. */
-	private static Block bed(boolean lake, float across, float steep, int depth, RandomSource random) {
+	 * mud in lakes and slow water, mud flats in estuaries; {@code null} keeps what is there. */
+	private static Block bed(boolean lake, boolean estuary, float across, float steep, int depth,
+			RandomSource random) {
 		float roll = random.nextFloat();
+		if (estuary) {
+			// Mud flats at the edges, sand and mud in the channel.
+			if (across > 0.6F) {
+				return roll < 0.65F ? Blocks.MUD : roll < 0.9F ? Blocks.SAND : Blocks.CLAY;
+			}
+			return roll < 0.5F ? Blocks.SAND : roll < 0.8F ? Blocks.MUD : Blocks.GRAVEL;
+		}
 		if (lake) {
 			if (depth <= 2) {
 				return roll < 0.5F ? Blocks.SAND : roll < 0.8F ? Blocks.GRAVEL : null;

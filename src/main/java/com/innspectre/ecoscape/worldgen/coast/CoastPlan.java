@@ -71,6 +71,12 @@ public final class CoastPlan {
 	private static final double BACK_FILL_DEPTH = 12.0;
 	/** Cliff-foot beach: it rises this many blocks from the waterline to the cliff's foot. */
 	private static final double FOOT_RISE = 2.5;
+	/** Rock platform (wave-cut shore): it rises only this many blocks from the waterline to the land edge. */
+	private static final double ROCK_RISE = 1.0;
+	/** Relief beaches are at least this wide (the profile divides by the width). */
+	private static final double MIN_FORESHORE = 2.0;
+	/** Rocks continue this far out under the water in front of a rock platform. */
+	private static final double ROCKY_OUT = 8.0;
 	/** Bank: width (blocks) = {@link #BANK_BASE_WIDTH} + {@link #BANK_WIDTH_PER_HEIGHT} × height. */
 	private static final double BANK_BASE_WIDTH = 1.5;
 	private static final double BANK_WIDTH_PER_HEIGHT = 0.35;
@@ -78,21 +84,22 @@ public final class CoastPlan {
 	private static final double BANK_TAPER_PER_RAISE = 3.0;
 
 	/**
-	 * What a relief map knows about a shore column ({@link ReliefCoast}), for the back of the beach and the beach at
-	 * a cliff's foot. Behind a beach the land is met by dunes, a steep bank, or a blend of the two
-	 * ({@code bankWeight} 0 … 1).
+	 * What a relief map knows about a shore column ({@link ReliefCoast}). Every coast has a land edge (dunes, a bank
+	 * or a cliff) and, in front of it, a foreshore: a beach, a rock platform ({@code rockShare} 1), or none (open
+	 * water at a cliff's foot: width 0). Behind a low coast's foreshore the land is met by dunes, a steep bank, or a
+	 * blend of the two ({@code bankWeight} 0 … 1).
 	 *
-	 * @param beachWidth  blocks from the waterline to the back of the beach
+	 * @param beachWidth  the foreshore: blocks from the waterline to the land edge (cliffs: to the face's foot)
 	 * @param natural     the land's own surface here (absolute y, fractional)
 	 * @param duneWidth   blocks from the back of the beach to where the dunes meet the land
 	 * @param duneHeight  dune crest height above the beach-to-land line, blocks
 	 * @param hummock     0 … 1: local dune height (crests and blowouts)
 	 * @param bankWeight  0 dunes … 1 bank
 	 * @param bankTop     the bank's top (absolute y): the land's height, or higher next to a cliff
-	 * @param footBeach   cliffs: width of the beach in front of the face, blocks (0: the sea at the foot)
+	 * @param rockShare   0 sand beach … 1 rock platform
 	 */
 	public record Shore(double beachWidth, double natural, double duneWidth, double duneHeight, double hummock,
-			double bankWeight, double bankTop, double footBeach) {
+			double bankWeight, double bankTop, double rockShare) {
 	}
 
 	public static final CoastPlan NONE = new CoastPlan(Kind.NONE, 0.0, 0.0, null, null, 0.0, 0.0, 0.0, 0, 0, null);
@@ -171,7 +178,8 @@ public final class CoastPlan {
 	}
 
 	private static CoastPlan reliefBeach(int seaLevel, double d, Shore shore) {
-		CoastPlan plan = new CoastPlan(Kind.BEACH, d, 0.0, null, null, 0.0, 0.0, shore.beachWidth(), seaLevel, 0,
+		CoastPlan plan = new CoastPlan(Kind.BEACH, d, 0.0, null, null, 0.0, 0.0,
+				Math.max(MIN_FORESHORE, shore.beachWidth()), seaLevel, 0,
 				shore);
 		return d < -SHORE_OUT || d > plan.backReach() ? NONE : plan;
 	}
@@ -187,8 +195,9 @@ public final class CoastPlan {
 			// No styles at all (every one disabled): treat as beach.
 			return shore != null ? reliefBeach(seaLevel, d, shore) : beach(coast, x, z, seaLevel, d);
 		}
-		// A beach in front of the face sets the cliff back: the face and top are measured from the beach's back.
-		double foot = shore == null ? 0.0 : shore.footBeach();
+		// A foreshore (beach or rocks) in front of the face sets the cliff back: the face and top are measured from
+		// its back.
+		double foot = shore == null ? 0.0 : shore.beachWidth();
 		double dFace = d - foot;
 		CoastField.Column first = coast.column(mix.first(), x, z, seaLevel, fixedHeight);
 		CoastField.Column second = mix.secondWeight() > 0.0
@@ -258,6 +267,9 @@ public final class CoastPlan {
 	 * worlds), the beach and its dunes, the beach only where a bank backs it, or a cliff's foot beach.
 	 */
 	public double sandReach(double behindBeach) {
+		if (shore != null && shore.rockShare() >= 0.5) {
+			return Double.NEGATIVE_INFINITY;
+		}
 		if (kind == Kind.CLIFF) {
 			return beachWidth > 0.0 ? beachWidth + 1.0 : Double.NEGATIVE_INFINITY;
 		}
@@ -270,7 +282,7 @@ public final class CoastPlan {
 	/** The highest sand (absolute y): {@code defaultRise} above sea level, or the dune tops. */
 	public int sandTop(int defaultRise) {
 		if (kind == Kind.BEACH && shore != null && shore.bankWeight() < 0.5) {
-			double back = Math.max(seaLevel + BEACH_RISE, shore.natural());
+			double back = Math.max(seaLevel + rise(), shore.natural());
 			return (int) Math.ceil(back + shore.duneHeight()) + 1;
 		}
 		return seaLevel + defaultRise;
@@ -291,11 +303,25 @@ public final class CoastPlan {
 			return seaLevel + SHORE_SLOPE * d;
 		}
 		if (d <= beachWidth) {
-			return seaLevel + BEACH_RISE * d / beachWidth;
+			return seaLevel + rise() * d / beachWidth;
 		}
 		double behind = d - beachWidth;
 		double steepen = behind / BACK_STEEPEN;
-		return seaLevel + BEACH_RISE + BACK_SLOPE * behind + 40.0 * steepen * steepen * steepen;
+		return seaLevel + rise() + BACK_SLOPE * behind + 40.0 * steepen * steepen * steepen;
+	}
+
+	/** The foreshore's rise from the waterline to its back, blocks: a sand beach, or a lower rock platform. */
+	private double rise() {
+		return shore == null ? BEACH_RISE : BEACH_RISE + (ROCK_RISE - BEACH_RISE) * shore.rockShare();
+	}
+
+	/**
+	 * Relief shores: whether this column is on (or just off) a rock platform rather than sand: the foreshore of a low
+	 * coast or a cliff, from {@link #ROCKY_OUT} blocks out to sea to its back.
+	 */
+	public boolean onRocks() {
+		return shore != null && shore.rockShare() >= 0.5 && kind != Kind.NONE && d >= -ROCKY_OUT
+				&& d <= beachWidth + 0.5;
 	}
 
 	/** Relief beaches: how far behind the waterline the back-shore (dunes or bank) ends. */
@@ -316,13 +342,13 @@ public final class CoastPlan {
 	}
 
 	private double bankWidth() {
-		return BANK_BASE_WIDTH + BANK_WIDTH_PER_HEIGHT * Math.max(0.0, shore.bankTop() - (seaLevel + BEACH_RISE));
+		return BANK_BASE_WIDTH + BANK_WIDTH_PER_HEIGHT * Math.max(0.0, shore.bankTop() - (seaLevel + rise()));
 	}
 
 	/** Relief beaches: the surface behind the beach (dunes and bank blended), or NaN past both. */
 	private double backSurface() {
 		double behind = d - beachWidth;
-		double beachBack = seaLevel + BEACH_RISE;
+		double beachBack = seaLevel + rise();
 		double natural = shore.natural();
 		// Dunes: the beach-to-land line, with crests on it (highest midway), hummocky.
 		double dune = natural;
@@ -410,9 +436,10 @@ public final class CoastPlan {
 				// In front of the face: open from near the sea floor all the way up.
 				return y >= seaLevel - 4 ? Math.min(base, OPEN) : base;
 			}
-			// A beach at the foot: the shore profile out to sea, rising to the face.
+			// A beach or rock platform at the foot: the shore profile out to sea, rising to the face.
+			double footRise = FOOT_RISE + (ROCK_RISE - FOOT_RISE) * shore.rockShare();
 			double surface = d < 0.0 ? seaLevel + SHORE_SLOPE * d
-					: seaLevel + FOOT_RISE * Math.min(1.0, d / Math.max(foot, 1.0));
+					: seaLevel + footRise * Math.min(1.0, d / Math.max(foot, 1.0));
 			if (y >= surface) {
 				return Math.min(base, OPEN);
 			}

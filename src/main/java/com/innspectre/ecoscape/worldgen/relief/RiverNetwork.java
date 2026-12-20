@@ -18,8 +18,15 @@ import java.util.Arrays;
  *   ground, a small fall.</li>
  *   <li><b>Course</b>: a Catmull-Rom curve through the cells (main upstream branch to the next cell down), swung
  *   sideways by a periodic noise on flat ground so lowland rivers meander.</li>
- *   <li><b>Banks</b>: just above the water next to the channel, rising to the natural ground over a floodplain (flat
- *   ground: up to {@link #MAX_FLOODPLAIN} blocks) or a short cut bank (steep ground: {@link #MIN_BANK}).</li>
+ *   <li><b>Banks</b>: just above the water next to the channel, then a side slope that only trims ground standing above
+ *   it, out to where it clears the terrain (its detail included): about 45° for small streams in steep ground (a
+ *   gully, not a slot), down to {@link #FLOODPLAIN_SLOPE} for big lowland rivers (a floodplain).</li>
+ *   <li><b>Size along the course</b>: wider and shallower on flat ground, narrower on steep ground, and ±25% by a
+ *   slow noise, so a river is not one width from bend to bend.</li>
+ *   <li><b>Estuaries</b>: rivers at least {@link #ESTUARY_MIN_WIDTH} wide flare over their last
+ *   {@link #ESTUARY_CELLS} cells (about 160 blocks) to up to {@link #ESTUARY_FLARE} + 1 times their width at the
+ *   mouth, with the water
+ *   at sea level, a block deeper, and low mud-flat banks.</li>
  *   <li><b>Lakes</b> ({@link FlowErosion#lakes}): water up to just below the spill level, wherever the ground is
  *   lower, within a cell of the hollow; a rim keeps it in a cell further out.</li>
  * </ul>
@@ -28,8 +35,31 @@ import java.util.Arrays;
 public final class RiverNetwork {
 	static final double WIDTH_EXAGGERATION = 3.0;
 	static final float MAX_WIDTH = 24.0F;
-	static final float MIN_BANK = 2.0F;
-	static final float MAX_FLOODPLAIN = 16.0F;
+	/** Bank side slopes (rise per block): a big river on flat ground … a small stream in steep ground. */
+	static final double FLOODPLAIN_SLOPE = 0.12;
+	static final double GULLY_SLOPE = 1.1;
+	/** How far the bank slope reaches beyond the channel at most, and at least, blocks. */
+	static final float MAX_REACH = 16.0F;
+	static final float MIN_REACH = 2.0F;
+	/** The terrain's detail stands up to about this far above the map's ground: banks trim up to there. */
+	static final double DETAIL = 3.0;
+	/** Estuaries: from this river width, over this many cells before the sea, flaring by this much at the mouth. */
+	static final float ESTUARY_MIN_WIDTH = 3.0F;
+	static final int ESTUARY_CELLS = 20;
+	static final double ESTUARY_FLARE = 2.0;
+	/** Estuary banks this close to the water are mud flats, blocks. */
+	static final double MUDFLAT_REACH = 4.0;
+	/**
+	 * A mouth's channel runs on until the map's ground is this far below sea level (blocks): past the coastline, so
+	 * it cuts through the shore's dry edge (the beach is laid from a wobbled coastline) instead of stopping behind a
+	 * sand bar.
+	 */
+	private static final double MOUTH_END = -2.5;
+	/** Half-width cap (blocks), so a channel and its bank stay within the lookup's reach. */
+	private static final float MAX_HALF = 20.0F;
+	/** Width noise: cell (blocks) and strength (±). */
+	private static final double WIDTH_NOISE_SCALE = 90.0;
+	private static final double WIDTH_NOISE = 0.25;
 	/** Metres per block and km² per cell (one cell = 8 blocks of 17.5 m). */
 	private static final double M_PER_BLOCK = 17.5;
 	private static final double KM2_PER_CELL = Math.pow(ReliefLibrary.CELL_BLOCKS * M_PER_BLOCK / 1000.0, 2);
@@ -43,6 +73,8 @@ public final class RiverNetwork {
 	/** Course smoothing: cells along the river each way; course points every this many blocks. */
 	private static final int SMOOTH = 2;
 	private static final double SAMPLE_SPACING = 0.5;
+	/** Ground next to the channel is kept up to the water's top within this many blocks (holds the water in). */
+	private static final double LEVEE_REACH = 4.0;
 
 	private final ReliefMap map;
 	private final int periodX;
@@ -57,6 +89,9 @@ public final class RiverNetwork {
 	private final float[] sz;
 	private final float[] sHalf;
 	private final float[] sBank;
+	private final float[] sSlope;
+	private final float[] sCurve;
+	private final boolean[] sEstuary;
 	/** Water: blocks above sea level of the water's top (exclusive), and depth. */
 	private final short[] sWater;
 	private final byte[] sDepth;
@@ -88,6 +123,11 @@ public final class RiverNetwork {
 		public int leveeTop;
 		/** In a lake (rather than a river). */
 		public boolean lake;
+		/** In an estuary (a river's flared, sea-level mouth). */
+		public boolean estuary;
+		/** On an estuary's bank, near the water: a mud flat (its water's top in {@link #mudflatTop}). */
+		public boolean mudflat;
+		public int mudflatTop;
 		/** River: how far across the channel (0 centre … 1 edge); steepness of the ground there (0 flat … 1). */
 		public float across;
 		public float steep;
@@ -95,6 +135,9 @@ public final class RiverNetwork {
 		void clear() {
 			water = false;
 			lake = false;
+			estuary = false;
+			mudflat = false;
+			mudflatTop = Integer.MIN_VALUE;
 			waterTop = Integer.MIN_VALUE;
 			floorTop = Integer.MAX_VALUE;
 			capTop = Integer.MAX_VALUE;
@@ -104,7 +147,7 @@ public final class RiverNetwork {
 		}
 
 		public boolean any() {
-			return water || floorTop != Integer.MAX_VALUE || capTop != Integer.MAX_VALUE
+			return water || mudflat || floorTop != Integer.MAX_VALUE || capTop != Integer.MAX_VALUE
 					|| leveeTop != Integer.MIN_VALUE;
 		}
 	}
@@ -112,6 +155,7 @@ public final class RiverNetwork {
 	private static final ThreadLocal<Column> COLUMN = ThreadLocal.withInitial(Column::new);
 
 	RiverNetwork(ReliefMap map, float[] e, int nx, int nz, WorldPeriod period, long seed) {
+		this.map = map;
 		this.periodX = period.x();
 		this.periodZ = period.z();
 		this.nx = nx;
@@ -170,6 +214,21 @@ public final class RiverNetwork {
 			}
 			lakeBelow[c] = lakeId[r] >= 0 ? lakeWater[lakeId[r]] : river[r] ? lakeBelow[r] : Float.NEGATIVE_INFINITY;
 			level[c] = Math.max(level[c], lakeBelow[c]);
+		}
+
+		// Estuaries: cells to the sea along the flow (downstream first), and how far into the estuary each cell is.
+		int[] toSea = new int[n];
+		float[] estuary = new float[n];
+		for (int i = 0; i < routing.count(); i++) {
+			int c = order[i];
+			int r = receiver[c];
+			toSea[c] = r < 0 || e[r] <= FlowErosion.SEA ? 1 : toSea[r] == 0 ? 0 : toSea[r] + 1;
+			if (river[c] && width[c] >= ESTUARY_MIN_WIDTH && toSea[c] > 0 && toSea[c] <= ESTUARY_CELLS) {
+				// A funnel: the flare grows towards the mouth (t^1.5 of the way in).
+				double t = 1.0 - (toSea[c] - 1.0) / ESTUARY_CELLS;
+				estuary[c] = (float) (t * Math.sqrt(t));
+				level[c] = 0.0F;
+			}
 		}
 
 		// Self-check: water never rises downstream (whole blocks, as placed).
@@ -240,8 +299,39 @@ public final class RiverNetwork {
 			pathZ[c] = (float) (z0 + sumZ / weight);
 		}
 
-		// Course samples.
+		// Meanders: each course point swings sideways (across the river's direction there) on flat ground, more for
+		// wider rivers. The points move rather than the curve's samples, so a tributary's curve ends on the main
+		// river's swung course instead of beside it.
 		PeriodicGradientNoise meander = new PeriodicGradientNoise(seed + 71, MEANDER_SCALE, period);
+		float[] swungX = new float[n];
+		float[] swungZ = new float[n];
+		for (int c = 0; c < n; c++) {
+			if (!river[c]) {
+				continue;
+			}
+			int r = receiver[c];
+			double ax = mainUp[c] >= 0 ? pathX[mainUp[c]] : pathX[c];
+			double az = mainUp[c] >= 0 ? pathZ[mainUp[c]] : pathZ[c];
+			double bx = r >= 0 ? pointX(r, river, pathX) : pathX[c];
+			double bz = r >= 0 ? pointZ(r, river, pathZ) : pathZ[c];
+			double tx = wrappedDelta(bx - ax, periodX);
+			double tz = wrappedDelta(bz - az, periodZ);
+			double len = Math.hypot(tx, tz);
+			swungX[c] = pathX[c];
+			swungZ[c] = pathZ[c];
+			if (len > 1.0e-6) {
+				float flat = 1.0F - steep[c];
+				double swing = (3.0 + 0.8 * width[c]) * flat * flat
+						* meander.sample((int) Math.floor(pathX[c]), (int) Math.floor(pathZ[c]));
+				swungX[c] = wrap(pathX[c] - tz / len * swing, periodX);
+				swungZ[c] = wrap(pathZ[c] + tx / len * swing, periodZ);
+			}
+		}
+		pathX = swungX;
+		pathZ = swungZ;
+
+		// Course samples.
+		PeriodicGradientNoise widthNoise = new PeriodicGradientNoise(seed + 73, WIDTH_NOISE_SCALE, period);
 		Samples samples = new Samples();
 		for (int c = 0; c < n; c++) {
 			if (!river[c] || receiver[c] < 0) {
@@ -270,8 +360,14 @@ public final class RiverNetwork {
 				x3 = 2 * x2 - x1;
 				z3 = 2 * z2 - z1;
 			}
+			// A tributary keeps its own size to the junction (it would otherwise flare to the main river's width over
+			// its last cell); the main branch grows into the next cell's size.
+			boolean continues = river[r] && mainUp[r] == c;
+			boolean mouth = e[r] <= FlowErosion.SEA;
 			float w1 = width[c];
-			float w2 = river[r] ? width[r] : width[c];
+			float w2 = continues ? width[r] : width[c];
+			float est1 = estuary[c];
+			float est2 = continues ? estuary[r] : mouth && est1 > 0.0F ? 1.0F : est1;
 			int water1 = (int) Math.floor(level[c]);
 			int water2 = river[r] ? (int) Math.floor(level[r]) : water1;
 			float flat1 = 1.0F - steep[c];
@@ -280,21 +376,34 @@ public final class RiverNetwork {
 				double t = (double) s / steps;
 				double px = catmullRom(x0, x1, x2, x3, t);
 				double pz = catmullRom(z0, z1, z2, z3, t);
-				double tx = catmullRomSlope(x0, x1, x2, x3, t);
-				double tz = catmullRomSlope(z0, z1, z2, z3, t);
-				double len = Math.hypot(tx, tz);
 				float w = (float) (w1 + (w2 - w1) * t);
-				if (len > 1.0e-6) {
-					// Meanders: swing sideways on flat ground, more for wider rivers.
-					double swing = (2.0 + 0.8 * w) * flat1 * flat1
-							* meander.sample((int) Math.floor(px), (int) Math.floor(pz));
-					px += -tz / len * swing;
-					pz += tx / len * swing;
-				}
 				int water = t < 0.5 ? water1 : water2;
-				int depth = (int) Math.clamp(Math.round(1.0 + w / 5.0), 1, 5);
-				float bank = (float) (MIN_BANK + (Math.min(MAX_FLOODPLAIN, 2.0 * w) - MIN_BANK) * flat1);
-				samples.add(wrap(px, periodX), wrap(pz, periodZ), w / 2.0F, bank, water, depth);
+				float sx0 = wrap(px, periodX);
+				float sz0 = wrap(pz, periodZ);
+				if (mouth && map.height((int) Math.floor(sx0), (int) Math.floor(sz0)) < MOUTH_END) {
+					// The channel ends a little past the coastline (through the beach's edge); beyond it is the sea.
+					continue;
+				}
+				// Hydraulic shape at the same flow: wide and shallow on flat ground, narrow and deep on steep ground.
+				double shape = (0.8 + 0.4 * flat1)
+						* (1.0 + WIDTH_NOISE * widthNoise.sample((int) Math.floor(sx0), (int) Math.floor(sz0)));
+				float est = (float) (est1 + (est2 - est1) * t);
+				float local = (float) Math.max(1.0, w * shape * (1.0 + ESTUARY_FLARE * est));
+				local = Math.min(local, 2.0F * MAX_HALF);
+				int depth = (int) Math.clamp(Math.round(1.0 + w / 5.0 / Math.sqrt(shape) + est), 1, 6);
+				// Bank: side slope from the size and the ground; reach until it clears the terrain's detail.
+				double small = Math.clamp(local / MAX_WIDTH, 0.0, 1.0);
+				double flatSlope = GULLY_SLOPE * 0.5 + (FLOODPLAIN_SLOPE - GULLY_SLOPE * 0.5) * small;
+				double steepSlope = GULLY_SLOPE - 0.4 * small;
+				double slope = steepSlope + (flatSlope - steepSlope) * flat1;
+				slope += (FLOODPLAIN_SLOPE - slope) * est;
+				double relief = map.height((int) Math.floor(sx0), (int) Math.floor(sz0)) + 0.5 + DETAIL - (water + 1);
+				float reach = (float) Math.clamp(relief / slope, MIN_REACH, MAX_REACH);
+				reach = Math.min(reach, SEARCH * BUCKET - 1.0F - local / 2.0F);
+				// Where the slope can't climb to the terrain within the reach, it steepens (a curve, gentle by the
+				// water): stopping short would leave a step up to untrimmed ground, a second bank above a bench.
+				float curve = (float) Math.max(0.0, (relief - slope * reach) / (reach * reach));
+				samples.add(sx0, sz0, local / 2.0F, reach, (float) slope, curve, water, depth, est > 0.3F);
 			}
 		}
 		this.count = samples.size;
@@ -302,6 +411,9 @@ public final class RiverNetwork {
 		this.sz = Arrays.copyOf(samples.z, count);
 		this.sHalf = Arrays.copyOf(samples.half, count);
 		this.sBank = Arrays.copyOf(samples.bank, count);
+		this.sSlope = Arrays.copyOf(samples.slope, count);
+		this.sCurve = Arrays.copyOf(samples.curve, count);
+		this.sEstuary = Arrays.copyOf(samples.estuary, count);
 		this.sWater = Arrays.copyOf(samples.water, count);
 		this.sDepth = Arrays.copyOf(samples.depth, count);
 
@@ -323,7 +435,6 @@ public final class RiverNetwork {
 		for (int i = 0; i < count; i++) {
 			bucketItems[fill[bucketOf[i]]++] = i;
 		}
-		this.map = map;
 	}
 
 	/** Number of lakes and of course samples (about one per block of river). */
@@ -377,17 +488,23 @@ public final class RiverNetwork {
 							out.water = true;
 							out.waterTop = waterTop;
 							out.across = (float) across;
+							out.estuary = sEstuary[i];
 						}
 						out.floorTop = Math.min(out.floorTop, floor);
 					} else {
-						// On the bank: just above the water at the channel, up to the natural ground at the edge.
-						double t = (d - half) / bank;
-						double s = t * t * (3.0 - 2.0 * t);
-						int bankFloor = waterTop + 1;
-						int cap = (int) Math.ceil(bankFloor + Math.max(0.0, natural - bankFloor) * s);
+						// On the bank: just above the water at the channel, then the side slope (trims only what stands
+						// above it).
+						double off = d - half;
+						int cap = (int) Math.ceil(waterTop + 1 + sSlope[i] * off + sCurve[i] * off * off);
 						out.capTop = Math.min(out.capTop, cap);
-						if (t < 0.6) {
+						// Levees hold river water above lower ground; not in estuaries (at sea level, the sea holds it) nor
+						// where the ground is already under the water (they made a bar across the mouth, in the sea).
+						if (off < Math.min(LEVEE_REACH, 0.6 * bank) && !sEstuary[i] && natural >= waterTop - 1) {
 							out.leveeTop = Math.max(out.leveeTop, waterTop);
+						}
+						if (sEstuary[i] && off < MUDFLAT_REACH) {
+							out.mudflat = true;
+							out.mudflatTop = Math.max(out.mudflatTop, waterTop);
 						}
 					}
 				}
@@ -429,6 +546,9 @@ public final class RiverNetwork {
 				out.lake = true;
 				out.water = true;
 				out.waterTop = waterTop;
+				// The bed at the map's ground, and at least a block under the water: the terrain's detail would
+				// otherwise poke out of shallow water as dry patches.
+				out.floorTop = waterTop - Math.max(1, (int) Math.round(waterTop - natural));
 			}
 		} else if (rim >= 0) {
 			out.leveeTop = seaLevel + lakeWater[rim] - 1;
@@ -491,17 +611,23 @@ public final class RiverNetwork {
 		float[] z = new float[1 << 16];
 		float[] half = new float[1 << 16];
 		float[] bank = new float[1 << 16];
+		float[] slope = new float[1 << 16];
+		float[] curve = new float[1 << 16];
+		boolean[] estuary = new boolean[1 << 16];
 		short[] water = new short[1 << 16];
 		byte[] depth = new byte[1 << 16];
 		int size;
 
-		void add(float px, float pz, float h, float b, int w, int d) {
+		void add(float px, float pz, float h, float b, float sl, float cu, int w, int d, boolean est) {
 			if (size == x.length) {
 				int grown = size * 2;
 				x = Arrays.copyOf(x, grown);
 				z = Arrays.copyOf(z, grown);
 				half = Arrays.copyOf(half, grown);
 				bank = Arrays.copyOf(bank, grown);
+				slope = Arrays.copyOf(slope, grown);
+				curve = Arrays.copyOf(curve, grown);
+				estuary = Arrays.copyOf(estuary, grown);
 				water = Arrays.copyOf(water, grown);
 				depth = Arrays.copyOf(depth, grown);
 			}
@@ -509,6 +635,9 @@ public final class RiverNetwork {
 			z[size] = pz;
 			half[size] = h;
 			bank[size] = b;
+			slope[size] = sl;
+			curve[size] = cu;
+			estuary[size] = est;
 			water[size] = (short) w;
 			depth[size] = (byte) d;
 			size++;

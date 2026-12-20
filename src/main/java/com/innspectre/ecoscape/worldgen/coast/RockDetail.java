@@ -17,7 +17,8 @@ import net.minecraft.world.level.levelgen.Heightmap;
  *
  * <p>Beach columns (from the {@link CoastPlan}): sand over sandstone, out into the shallows and up to a few blocks
  * above sea level, over relief dunes too (with sparse dry grass), and on the beach at a cliff's foot. The steep
- * bank behind some relief beaches gets bare earth on its face.
+ * bank behind some relief beaches gets bare earth on its face. Rock platforms (relief foreshores of rock, in front of
+ * low coasts and cliffs) get a rough rock mix and boulders.
  *
  * <p>Coastal cliff columns (cliff plans near the coastline):
  * <ol>
@@ -44,6 +45,10 @@ public final class RockDetail {
 	private static final int SAND_TOP = 4;
 	private static final int SAND_DEPTH = 4;
 	private static final int SANDSTONE_DEPTH = 2;
+	/** Rock platforms: depth of the rock mix, and boulder chances per column (two blocks high for this share). */
+	private static final int PLATFORM_DEPTH = 2;
+	private static final float BOULDER = 0.05F;
+	private static final float TALL_BOULDER = 0.3F;
 	/** Dune plants: chances per sand column. */
 	private static final float DUNE_GRASS = 0.12F;
 	private static final float DUNE_TALL_GRASS = 0.04F;
@@ -82,7 +87,10 @@ public final class RockDetail {
 				if (plan.kind() == CoastPlan.Kind.CLIFF && plan.d() <= CLIFF_DETAIL_REACH) {
 					columns[index] = plan.column();
 				}
-				if (plan.d() <= plan.sandReach(SAND_BEHIND)) {
+				if (plan.onRocks()) {
+					// A rock platform (wave-cut shore) and the rocks off it.
+					changed |= rocks(level, pos, x, z, top, seaLevel, random);
+				} else if (plan.d() <= plan.sandReach(SAND_BEHIND)) {
 					// Beaches, their dunes, and the beach at a cliff's foot.
 					changed |= sand(level, pos, x, z, top, seaLevel, plan.sandTop(SAND_TOP));
 					if (plan.inDunes()) {
@@ -197,6 +205,57 @@ public final class RockDetail {
 		return changed;
 	}
 
+	/**
+	 * A rock platform: the top {@link #PLATFORM_DEPTH} blocks become a rough mix of stone, andesite, cobblestone and
+	 * gravel (mossy cobblestone at and below the water), with the odd boulder of one or two blocks on top, dry or in
+	 * the shallows.
+	 */
+	private static boolean rocks(WorldGenLevel level, BlockPos.MutableBlockPos pos, int x, int z, int top,
+			int seaLevel, RandomSource random) {
+		if (top > seaLevel + 4 || top < seaLevel - 12) {
+			return false;
+		}
+		boolean changed = false;
+		for (int y = top; y > top - PLATFORM_DEPTH; y--) {
+			BlockState state = level.getBlockState(pos.set(x, y, z));
+			if (!state.is(BlockTags.SUBSTRATE_OVERWORLD) && !state.is(BlockTags.SAND) && !state.is(Blocks.GRAVEL)
+					&& !state.is(Blocks.SANDSTONE) && !state.is(Blocks.CLAY) && !RockBlocks.isBaseRock(state)) {
+				break;
+			}
+			changed |= level.setBlock(pos, platformBlock(y < seaLevel, random).defaultBlockState(), 2);
+		}
+		BlockState above = level.getBlockState(pos.set(x, top + 1, z));
+		boolean open = above.isAir() || above.is(Blocks.WATER);
+		if (changed && open && random.nextFloat() < BOULDER) {
+			int height = random.nextFloat() < TALL_BOULDER ? 2 : 1;
+			for (int y = top + 1; y <= top + height; y++) {
+				BlockState at = level.getBlockState(pos.set(x, y, z));
+				if (!at.isAir() && !at.is(Blocks.WATER)) {
+					break;
+				}
+				float roll = random.nextFloat();
+				Block block = y <= seaLevel && roll < 0.4F ? Blocks.MOSSY_COBBLESTONE
+						: roll < 0.6F ? Blocks.STONE : roll < 0.85F ? Blocks.COBBLESTONE : Blocks.ANDESITE;
+				level.setBlock(pos, block.defaultBlockState(), 2);
+			}
+		}
+		return changed;
+	}
+
+	private static Block platformBlock(boolean wet, RandomSource random) {
+		float roll = random.nextFloat();
+		if (roll < 0.45F) {
+			return Blocks.STONE;
+		}
+		if (roll < 0.65F) {
+			return Blocks.ANDESITE;
+		}
+		if (roll < 0.8F) {
+			return wet && roll < 0.73F ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE;
+		}
+		return Blocks.GRAVEL;
+	}
+
 	/** Sparse dry grass and the odd dead bush on dune sand. */
 	private static boolean duneGrass(WorldGenLevel level, BlockPos.MutableBlockPos pos, int x, int z, int top,
 			RandomSource random) {
@@ -204,16 +263,10 @@ public final class RockDetail {
 				|| !level.getBlockState(pos.set(x, top + 1, z)).isAir()) {
 			return false;
 		}
+		// Both dry grasses are single blocks (tall dry grass is not a double plant).
 		float roll = random.nextFloat();
 		if (roll < DUNE_TALL_GRASS) {
-			if (!level.getBlockState(pos.set(x, top + 2, z)).isAir()) {
-				return false;
-			}
-			BlockState tall = Blocks.TALL_DRY_GRASS.defaultBlockState();
-			level.setBlock(pos.set(x, top + 1, z), tall, 2);
-			return level.setBlock(pos.set(x, top + 2, z), tall.setValue(
-					net.minecraft.world.level.block.DoublePlantBlock.HALF,
-					net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER), 2);
+			return level.setBlock(pos.set(x, top + 1, z), Blocks.TALL_DRY_GRASS.defaultBlockState(), 2);
 		}
 		Block plant = roll < DUNE_TALL_GRASS + DUNE_GRASS ? Blocks.SHORT_DRY_GRASS
 				: roll < DUNE_TALL_GRASS + DUNE_GRASS + DUNE_BUSH ? Blocks.DEAD_BUSH : null;

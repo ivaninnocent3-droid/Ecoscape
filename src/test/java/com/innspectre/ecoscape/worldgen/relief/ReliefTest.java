@@ -141,8 +141,8 @@ class ReliefTest {
 		}
 		assertTrue(channels > 200, "channel columns sampled " + channels);
 
-		// Coasts: a fair share of cliffs; just behind the shore, cliff tops are out of the coast band and beaches in it,
-		// with the beach biome's parameters.
+		// Coasts: a fair share of cliffs; just behind the shore, cliff tops are out of the coast band and foreshores
+		// (beach or rock platform) of low coasts in it, with the shore biome's parameters.
 		ReliefCoast coast = new ReliefCoast(a, field.coast(), field.seed(), torus);
 		int cliffs = 0;
 		int shore = 0;
@@ -161,7 +161,7 @@ class ReliefTest {
 					assertTrue(landness >= 0.0, "cliff top in the coast band: " + landness);
 					assertEquals(0.0, coast.beachness(x, z), 0.0, "beach parameters on a cliff top");
 					assertTrue(coast.cliffHeight(x, z) >= 10.0, "cliff lower than 10 blocks");
-				} else if (d <= coast.beachWidth(x, z)) {
+				} else if (d <= coast.foreshoreWidth(x, z)) {
 					assertTrue(landness >= -0.12 && landness < 0.0, "beach out of the coast band: " + landness);
 					assertEquals(1.0, coast.beachness(x, z), 1.0E-9, "beach without beach parameters");
 					// One back-shore (dunes or bank) for the whole profile: the same choice 8 blocks further inland.
