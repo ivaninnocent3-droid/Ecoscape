@@ -47,7 +47,8 @@ public final class EcoscapeNoiseSettings {
 		// Vanilla's NoiseRouterData.overworld, but with Ecoscape's ridges (biome weirdness matches the terrain).
 		OverworldFunctionSet<DensityFunction> set = names.map(key -> NoiseRouterData.getFunction(functions, key));
 		NoiseRouter router = new NoiseRouter(set.temperature(), set.vegetation(), set.continents(), set.erosion(),
-				set.depth(), NoiseRouterData.getFunction(functions, EcoscapeRouterFunctions.RIDGES),
+				NoiseRouterData.getFunction(functions, EcoscapeRouterFunctions.BIOME_DEPTH),
+				NoiseRouterData.getFunction(functions, EcoscapeRouterFunctions.RIDGES),
 				set.chunkSurfaceLevel(), set.finalDensity());
 
 		context.register(OVERWORLD, new NoiseGeneratorSettings(

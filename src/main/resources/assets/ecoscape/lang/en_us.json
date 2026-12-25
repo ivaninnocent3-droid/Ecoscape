@@ -2,5 +2,6 @@
   "generator.ecoscape.ecoscape": "Ecoscape",
   "generator.ecoscape.ecoscape_finite": "Ecoscape (Finite)",
   "generator.ecoscape.ecoscape.info": "Continents and oceans. For a finite world that wraps around, set World Shape to Toroidal with a size of 1024 chunks (needs Exotic Worlds).",
-  "generator.ecoscape.ecoscape_finite.info": "Continents and oceans on a world that wraps around. Server preset; needs Exotic Worlds."
+  "generator.ecoscape.ecoscape_finite.info": "Continents and oceans on a world that wraps around. Server preset; needs Exotic Worlds.",
+  "biome.ecoscape.rock_pools": "Rock Pools"
 }

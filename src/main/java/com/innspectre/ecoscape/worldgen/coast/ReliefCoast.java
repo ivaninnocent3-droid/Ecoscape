@@ -103,6 +103,12 @@ public final class ReliefCoast {
 	private static final double EXPOSED_SHIFT = 0.12;
 	private static final double FORE_BLEND = 0.1;
 	/** Rock platforms: 4–12 blocks wide. */
+	/**
+	 * Sea share (within the relief's exposure radius) below which a shore is too sheltered for a rock platform, and
+	 * over how much more it fully gets one. Open coasts are about 0.4–0.6; a narrow inlet about 0.14.
+	 */
+	private static final double ROCK_SHELTERED = 0.2;
+	private static final double ROCK_EXPOSED_SPAN = 0.15;
 	private static final double ROCK_MIN_WIDTH = 4.0;
 	private static final double ROCK_WIDTH_SPAN = 8.0;
 	/** Erosion on rock platforms (vanilla's stony shore band, index 1). */
@@ -113,6 +119,14 @@ public final class ReliefCoast {
 	private static final double INLAND_BLOCKS = 500.0;
 	private static final double MIN_LAND_LANDNESS = 0.005;
 
+	/** Rock pools reach this far out to sea from the waterline, blocks. */
+	private static final double POOL_SEA = 18.0;
+	/** The foreshore's rock share (of beach, rocks and open water) that makes rock pools. */
+	private static final double POOL_ROCKS = 0.5;
+	/** Regional rock type and the strike of its beds (rock lines), blocks per noise cell. */
+	private static final double GEOLOGY_SCALE = 900.0;
+	private static final double STRIKE_SCALE = 1400.0;
+
 	private final ReliefMap relief;
 	private final CoastField coast;
 	private final PeriodicGradientNoise wobble;
@@ -122,10 +136,16 @@ public final class ReliefCoast {
 	private final PeriodicGradientNoise duneWidthNoise;
 	private final PeriodicGradientNoise foreNoise;
 	private final PeriodicGradientNoise rockWidthNoise;
+	private final PeriodicGradientNoise geologyNoise;
+	private final long seed;
+	private final WorldPeriod period;
+	private final PeriodicGradientNoise strikeNoise;
 
 	public ReliefCoast(ReliefMap relief, CoastField coast, long seed, WorldPeriod period) {
 		this.relief = relief;
 		this.coast = coast;
+		this.seed = seed;
+		this.period = period;
 		this.wobble = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 83), EDGE_SCALE, period);
 		this.heightNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 89), HEIGHT_SCALE, period);
 		this.bankNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 97), 400.0, period);
@@ -133,6 +153,57 @@ public final class ReliefCoast {
 		this.duneWidthNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 103), 160.0, period);
 		this.foreNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 109), FORE_SCALE, period);
 		this.rockWidthNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 113), 60.0, period);
+		this.geologyNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 127), GEOLOGY_SCALE, period);
+		this.strikeNoise = new PeriodicGradientNoise(PeriodicGradientNoise.mix(seed + 131), STRIKE_SCALE, period);
+	}
+
+	/**
+	 * Whether {@code (x, z)} is in the rock pools biome: the sea in front of a rocky stretch of shore, from the
+	 * waterline up to {@link #POOL_SEA} blocks out, on low and cliff coasts alike. The land behind keeps its beach. River
+	 * mouths and sheltered water are never rocky.
+	 */
+	public boolean rockPools(int x, int z) {
+		double d = distance(x, z);
+		if (d < -POOL_SEA * 1.2 || d >= 0.0) {
+			return false;
+		}
+		// Ragged edges: the reach out to sea and the rock share where a stretch ends both wander.
+		double rag = wobble.sample(x + 7919, z - 7919);
+		if (d < -POOL_SEA * (0.9 + 0.3 * rag)) {
+			return false;
+		}
+		long anchor = anchor(x, z, d);
+		int ax = anchorX(anchor);
+		int az = anchorZ(anchor);
+		double[] fore = foreshore(ax, az, cliffnessAt(ax, az));
+		return fore[1] >= POOL_ROCKS + 0.15 * rag;
+	}
+
+	/** The world seed this coast was built from (for features with their own noises). */
+	public long seed() {
+		return seed;
+	}
+
+	/** The world's period (finite worlds wrap; features' noises must too). */
+	public WorldPeriod period() {
+		return period;
+	}
+
+	/** 0 … 1: the regional rock type of the shore (see {@code RockPoolsFeature}). */
+	public double geology(int x, int z) {
+		return Math.clamp(0.5 + 0.7 * geologyNoise.sample(x, z), 0.0, 1.0);
+	}
+
+	/**
+	 * The strike of the rock beds at {@code (x, z)}: the direction rock lines run, radians, in 15° steps. Stepped
+	 * because the lines are laid out by projecting world coordinates onto it: a smoothly turning angle would swing
+	 * lines thousands of blocks from the origin round by many blocks. Where the step changes the beds meet at an
+	 * angle, like across a fault.
+	 */
+	public double strike(int x, int z) {
+		double angle = Math.PI * (1.0 + Math.clamp(1.5 * strikeNoise.sample(x, z), -1.0, 1.0));
+		double step = Math.PI / 12.0;
+		return Math.rint(angle / step) * step;
 	}
 
 	/** Distance from the coastline, blocks, positive inland. */
@@ -204,7 +275,7 @@ public final class ReliefCoast {
 		int az = anchorZ(anchor);
 		double cliffness = cliffnessAt(ax, az);
 		double cliffHeight = cliffHeightAt(ax, az);
-		double[] fore = foreshore(ax, az, cliffness);
+		double[] fore = landForeshore(ax, az, cliffness);
 		double width = foreshoreWidth(x, z, ax, az, fore);
 		double rockShare = rockShare(fore);
 		double natural = seaLevel + 0.5 + relief.height(x, z);
@@ -234,8 +305,23 @@ public final class ReliefCoast {
 		double river = CoastField.smoothstep((relief.riverNear(ax, az) - 0.3) / 0.4);
 		beach += (1.0 - beach) * river;
 		open *= 1.0 - river;
+		// Rock platforms (and their rock pools) need waves: in sheltered water (narrow inlets, drowned valleys,
+		// lagoons) the rock share becomes beach.
+		double waves = CoastField.smoothstep((relief.seaShare(ax, az) - ROCK_SHELTERED) / ROCK_EXPOSED_SPAN);
 		double rocks = Math.max(0.0, 1.0 - beach - open);
+		beach += rocks * (1.0 - waves);
+		rocks *= waves;
 		return new double[] {beach, rocks, open};
+	}
+
+	/**
+	 * The foreshore the terrain gets: rocky stretches keep their beach on land (in-game test 9: rock pools belong in
+	 * the sea, not in place of the beach), so the rock share becomes beach. {@link #foreshore} itself still says
+	 * where the shore is rocky, for {@link #rockPools}.
+	 */
+	private double[] landForeshore(int ax, int az, double cliffness) {
+		double[] fore = foreshore(ax, az, cliffness);
+		return new double[] {fore[0] + fore[1], 0.0, fore[2]};
 	}
 
 	private static double above(double u, double threshold) {
@@ -254,7 +340,7 @@ public final class ReliefCoast {
 		long anchor = anchor(x, z, distance(x, z));
 		int ax = anchorX(anchor);
 		int az = anchorZ(anchor);
-		return foreshoreWidth(x, z, ax, az, foreshore(ax, az, cliffnessAt(ax, az)));
+		return foreshoreWidth(x, z, ax, az, landForeshore(ax, az, cliffnessAt(ax, az)));
 	}
 
 	/** 0 sand … 1 rock, among the foreshore's beach and rocks. */
@@ -271,7 +357,7 @@ public final class ReliefCoast {
 		long anchor = anchor(x, z, distance(x, z));
 		int ax = anchorX(anchor);
 		int az = anchorZ(anchor);
-		double rock = rockShare(foreshore(ax, az, cliffnessAt(ax, az)));
+		double rock = rockShare(landForeshore(ax, az, cliffnessAt(ax, az)));
 		return BEACH_EROSION + (STONY_EROSION - BEACH_EROSION) * rock;
 	}
 
@@ -310,7 +396,7 @@ public final class ReliefCoast {
 	private double beachBehind(int x, int z, double d, long anchor, double cliffness) {
 		int ax = anchorX(anchor);
 		int az = anchorZ(anchor);
-		double[] fore = foreshore(ax, az, cliffness);
+		double[] fore = landForeshore(ax, az, cliffness);
 		double rock = rockShare(fore);
 		boolean dunes = rock < 0.5 && bankWeightAt(ax, az, cliffness) < 0.5;
 		double end = foreshoreWidth(x, z, ax, az, fore) + (dunes ? duneWidth(x, z) : 0.0);

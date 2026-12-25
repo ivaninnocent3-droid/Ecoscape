@@ -4,6 +4,7 @@ import com.innspectre.ecoscape.Ecoscape;
 import com.innspectre.ecoscape.worldgen.coast.RockDetailFeature;
 import com.innspectre.ecoscape.worldgen.density.CoastCliffFunction;
 import com.innspectre.ecoscape.worldgen.density.ContinentMapFunction;
+import com.innspectre.ecoscape.worldgen.density.ReliefChoiceFunction;
 import com.innspectre.ecoscape.worldgen.density.ReliefFunction;
 import com.innspectre.ecoscape.worldgen.density.ReliefShapeFunction;
 import com.innspectre.ecoscape.worldgen.density.RiverFunction;
@@ -36,8 +37,12 @@ public final class EcoscapeDensityFunctions {
 		Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE, Ecoscape.id("relief_shape"),
 				ReliefShapeFunction.CODEC);
 		Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE, Ecoscape.id("rivers"), RiverFunction.CODEC);
+		Registry.register(BuiltInRegistries.DENSITY_FUNCTION_TYPE, Ecoscape.id("relief_choice"),
+				ReliefChoiceFunction.CODEC);
 		RockDetailFeature.register();
 		RiverWaterFeature.register();
+		com.innspectre.ecoscape.worldgen.coast.RockPoolsFeature.register();
+		com.innspectre.ecoscape.worldgen.biome.CoastBiomeSource.register();
 	}
 
 	private EcoscapeDensityFunctions() {

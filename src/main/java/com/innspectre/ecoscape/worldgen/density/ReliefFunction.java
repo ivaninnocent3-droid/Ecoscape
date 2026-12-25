@@ -3,6 +3,7 @@ package com.innspectre.ecoscape.worldgen.density;
 import com.innspectre.ecoscape.Ecoscape;
 import com.innspectre.ecoscape.worldgen.coast.ReliefCoast;
 import com.innspectre.ecoscape.worldgen.relief.ReliefMap;
+import com.innspectre.ecoscape.worldgen.relief.RiverNetwork;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
@@ -42,6 +43,8 @@ public record ReliefFunction(Mode mode, DensityFunction fallback, DensityFunctio
 
 	/** Vanilla's river-biome band: |weirdness| below this. */
 	private static final float RIVER_BAND = 0.05F;
+	/** The overworld's sea level (river columns are relative to it). */
+	private static final int SEA_LEVEL = 63;
 	/** Beaches: |weirdness| in vanilla's low slice (0.05 … 0.267). */
 	private static final float BEACH_WEIRDNESS_MIN = 0.07F;
 	private static final float BEACH_WEIRDNESS_SPAN = 0.18F;
@@ -50,6 +53,12 @@ public record ReliefFunction(Mode mode, DensityFunction fallback, DensityFunctio
 
 	public enum Mode implements StringRepresentable {
 		HEIGHT("height", -0.6F, 2.6F),
+		/**
+		 * The height the ground really ends up at, for the biome depth: {@link #HEIGHT} lowered to rivers' trims (banks
+		 * cut down, beds). Biomes sampled from the untrimmed height took a steep valley side cut 8–10 blocks down for
+		 * underground (dripstone caves in the open, in-game test 14).
+		 */
+		BIOME_HEIGHT("biome_height", -0.6F, 2.6F),
 		FACTOR("factor", MOUNTAIN_FACTOR, LOWLAND_FACTOR),
 		JAGGEDNESS("jaggedness", 0.0F, 0.0F),
 		EROSION("erosion", -1.0F, 1.0F),
@@ -134,6 +143,15 @@ public record ReliefFunction(Mode mode, DensityFunction fallback, DensityFunctio
 		private float column(SamplerContext context, int x, int y, int z) {
 			return switch (mode) {
 				case HEIGHT -> (float) (relief.height(x, z) / 128.0);
+				case BIOME_HEIGHT -> {
+					double h = relief.height(x, z);
+					RiverNetwork.Column c = relief.rivers().column(x, z, SEA_LEVEL);
+					int trim = Math.min(c.capTop, c.floorTop);
+					if (trim != Integer.MAX_VALUE) {
+						h = Math.min(h, trim - (SEA_LEVEL + 0.5));
+					}
+					yield (float) (h / 128.0);
+				}
 				case FACTOR -> {
 					double mountain = Math.clamp(relief.height(x, z) / 150.0, 0.0, 1.0);
 					yield (float) (LOWLAND_FACTOR + mountain * (MOUNTAIN_FACTOR - LOWLAND_FACTOR));

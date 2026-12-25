@@ -5,8 +5,13 @@
       "generator": {
         "type": "minecraft:noise",
         "biome_source": {
-          "type": "minecraft:multi_noise",
-          "preset": "minecraft:overworld"
+          "type": "ecoscape:coast_biomes",
+          "biome_source": {
+            "type": "minecraft:multi_noise",
+            "preset": "minecraft:overworld"
+          },
+          "rock_pools": "ecoscape:rock_pools",
+          "sea_level": 63
         },
         "settings": "ecoscape:overworld"
       }

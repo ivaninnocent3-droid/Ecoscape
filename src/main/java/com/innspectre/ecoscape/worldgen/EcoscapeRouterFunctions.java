@@ -4,6 +4,7 @@ import com.innspectre.ecoscape.Ecoscape;
 import com.innspectre.ecoscape.worldgen.density.CoastCliffFunction;
 import com.innspectre.ecoscape.worldgen.density.ContinentMapFunction;
 import com.innspectre.ecoscape.worldgen.density.ReliefFunction;
+import com.innspectre.ecoscape.worldgen.density.ReliefChoiceFunction;
 import com.innspectre.ecoscape.worldgen.density.ReliefShapeFunction;
 import com.innspectre.ecoscape.worldgen.density.RiverFunction;
 import com.innspectre.ecoscape.worldgen.density.TerrainErosionFunction;
@@ -52,7 +53,14 @@ public final class EcoscapeRouterFunctions {
 	public static final ResourceKey<DensityFunction> HEIGHT = key("overworld/height");
 	/** Vanilla's final density (terrain, caves, structures' beardifier), before the sea cliffs. */
 	public static final ResourceKey<DensityFunction> BASE_DENSITY = key("overworld/base_density");
+	/**
+	 * The depth biomes are picked with: the terrain's depth, except that relief worlds use the ground's height after
+	 * rivers trim it (so a valley side cut down is still the surface, not underground).
+	 */
+	public static final ResourceKey<DensityFunction> BIOME_DEPTH = key("overworld/biome_depth");
 	private static final int SEA_LEVEL = 63;
+	/** Relief worlds' top slide starts this far below the build limit (vanilla: 80, amplified: 16). */
+	private static final int RELIEF_TOP_SLIDE_START = 16;
 
 	/** The function names Ecoscape's overworld uses: vanilla climate (for now), Ecoscape continents and terrain. */
 	public static final OverworldFunctionSet<ResourceKey<DensityFunction>> OVERWORLD_FUNCTIONS = new OverworldFunctionSet<>(
@@ -141,6 +149,12 @@ public final class EcoscapeRouterFunctions {
 						continentsFunction), NoiseRouterData.BLENDING_FACTOR));
 		DensityFunction depth = NoiseRouterData.registerAndWrap(context, names.depth(),
 				NoiseRouterData.offsetToDepth(offset));
+		DensityFunction biomeHeight = DensityFunctions.cache(
+				new ReliefFunction(ReliefFunction.Mode.BIOME_HEIGHT, noiseHeight, continentsFunction));
+		NoiseRouterData.registerAndWrap(context, BIOME_DEPTH, new ReliefChoiceFunction(
+				NoiseRouterData.offsetToDepth(DensityFunctions.add(
+						DensityFunctions.constant(NoiseRouterData.GLOBAL_OFFSET), biomeHeight)),
+				depth, continentsFunction));
 		DensityFunction unscaledJaggedness = NoiseRouterData.registerAndWrap(context, names.jaggedness(),
 				NoiseRouterData.splineWithBlending(new ReliefFunction(ReliefFunction.Mode.JAGGEDNESS,
 						DensityFunctions.spline(
@@ -169,9 +183,13 @@ public final class EcoscapeRouterFunctions {
 		DensityFunction noodles = new ReliefShapeFunction(
 				NoiseRouterData.getFunction(functions, NoiseRouterData.NOODLE), Optional.empty(), Optional.empty(),
 				continentsFunction, SEA_LEVEL);
+		// Top slide: vanilla's (y 240 to 256) would cut the relief map's peaks (up to about y 295) flat, so relief
+		// worlds fade out near the build limit instead (y 304 to 320, as amplified worlds do).
+		DensityFunction slid = new ReliefChoiceFunction(
+				NoiseRouterData.slide(caves, -64, 384, RELIEF_TOP_SLIDE_START, 0, -0.078125F, 0, 24, 0.1171875F),
+				NoiseRouterData.slideOverworld(false, caves), continentsFunction);
 		DensityFunction baseDensity = NoiseRouterData.registerAndWrap(context, BASE_DENSITY, DensityFunctions.add(
-				DensityFunctions.min(NoiseRouterData.postProcess(NoiseRouterData.slideOverworld(false, caves), 4, 8),
-						noodles),
+				DensityFunctions.min(NoiseRouterData.postProcess(slid, 4, 8), noodles),
 				DensityFunctions.beardifier()));
 		// Sea cliffs are cut in last, block by block (not interpolated), so ledges stay sharp.
 		// Then the relief map's rivers (finite worlds), also block by block.

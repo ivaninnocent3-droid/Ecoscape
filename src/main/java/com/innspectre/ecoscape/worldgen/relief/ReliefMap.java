@@ -61,7 +61,7 @@ public final class ReliefMap {
 	private final float[] landShare;
 	/** Share of sea within {@link #EXPOSURE_RADIUS} cells, 0 … 1. */
 	private final float[] seaShare;
-	/** 1 on river cells, 0 from {@link #RIVER_NEAR_CELLS} away. */
+	/** 1 on river cells and in river mouths, 0 from {@link #RIVER_NEAR_CELLS} away. */
 	private final float[] riverNear;
 
 	/** Rivers and lakes (built from the heights). */
@@ -74,6 +74,18 @@ public final class ReliefMap {
 		this.periodZ = period.z();
 		this.cellX = (double) periodX / nx;
 		this.cellZ = (double) periodZ / nz;
+		// River mouths first: the coast traces them (see EstuaryMouths). The caller's array stays as built (the cache
+		// stores it), so a cached map is carved the same way.
+		// Hills on flat land first (see Hills), from the local relief before them; biome erosion keeps that relief.
+		boolean[] rawLand = new boolean[height.length];
+		for (int k = 0; k < height.length; k++) {
+			rawLand[k] = height[k] > 0.5F;
+		}
+		float[] rawRange = Grids.localRange(height, nx, nz, RELIEF_RADIUS, rawLand);
+		float[] rawHeight = height;
+		height = Hills.apply(height, rawRange, nx, nz, period, seed);
+		EstuaryMouths.Result mouths = EstuaryMouths.carve(height, nx, nz);
+		height = mouths.height();
 		this.height = height;
 		boolean[] land = new boolean[height.length];
 		boolean[] sea = new boolean[height.length];
@@ -88,11 +100,9 @@ public final class ReliefMap {
 			coast[k] = land[k] ? toSea[k] - 0.5F : 0.5F - toLand[k];
 		}
 		this.coastSmooth = Grids.boxBlur(coast, nx, nz, 1, true);
-		float[] range = Grids.localRange(height, nx, nz, RELIEF_RADIUS, land);
 		this.erosion = new float[height.length];
 		for (int k = 0; k < height.length; k++) {
-			double e = 0.6 - range[k] / 45.0 - Math.max(0.0, height[k] - 100.0) / 150.0;
-			erosion[k] = (float) Math.clamp(e, -1.0, 1.0);
+			erosion[k] = (float) Hills.erosion(rawRange[k], rawHeight[k]);
 		}
 		float[] above = new float[height.length];
 		float[] landFloat = new float[height.length];
@@ -107,8 +117,12 @@ public final class ReliefMap {
 		for (int k = 0; k < height.length; k++) {
 			seaShare[k] = 1.0F - wideLand[k];
 		}
-		this.rivers = new RiverNetwork(this, height, nx, nz, period, seed);
-		float[] toRiver = Grids.distance(rivers.riverCells, nx, nz, true);
+		this.rivers = new RiverNetwork(this, height, mouths.pin(), nx, nz, period, seed);
+		boolean[] riverOrMouth = rivers.riverCells.clone();
+		for (int k = 0; k < height.length; k++) {
+			riverOrMouth[k] |= mouths.mouth()[k];
+		}
+		float[] toRiver = Grids.distance(riverOrMouth, nx, nz, true);
 		this.riverNear = new float[height.length];
 		for (int k = 0; k < height.length; k++) {
 			riverNear[k] = Math.clamp(1.0F - toRiver[k] / RIVER_NEAR_CELLS, 0.0F, 1.0F);
@@ -238,7 +252,7 @@ public final class ReliefMap {
 					Ecoscape.LOGGER.info("Relief map built in {} s ({} lakes, {} blocks of river).",
 							(System.nanoTime() - start) / 1_000_000_000L, map.rivers.lakeCount(),
 							map.rivers.sampleCount());
-					writeCache(key, map);
+					writeCache(key, result.nx(), result.nz(), result.e());
 				}
 			} catch (RuntimeException e) {
 				Ecoscape.LOGGER.error("Could not build the relief map; using the noise terrain.", e);
@@ -292,7 +306,8 @@ public final class ReliefMap {
 		}
 	}
 
-	private static void writeCache(String key, ReliefMap map) {
+	/** Writes the built heights ({@code e}, from before the mouths are carved). */
+	private static void writeCache(String key, int nx, int nz, float[] e) {
 		Path dir = cacheDirectory;
 		if (dir == null) {
 			return;
@@ -305,15 +320,15 @@ public final class ReliefMap {
 					DataOutputStream out = new DataOutputStream(new GZIPOutputStream(raw, 1 << 16))) {
 				out.writeInt(CACHE_MAGIC);
 				out.writeInt(BUILD_VERSION);
-				out.writeInt(map.nx);
-				out.writeInt(map.nz);
-				byte[] bytes = new byte[map.height.length * 4];
-				java.nio.ByteBuffer.wrap(bytes).asFloatBuffer().put(map.height);
+				out.writeInt(nx);
+				out.writeInt(nz);
+				byte[] bytes = new byte[e.length * 4];
+				java.nio.ByteBuffer.wrap(bytes).asFloatBuffer().put(e);
 				out.write(bytes);
 			}
 			Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-		} catch (IOException e) {
-			Ecoscape.LOGGER.warn("Could not cache the relief map: {}", e.toString());
+		} catch (IOException failure) {
+			Ecoscape.LOGGER.warn("Could not cache the relief map: {}", failure.toString());
 		}
 	}
 }

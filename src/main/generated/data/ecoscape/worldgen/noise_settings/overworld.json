@@ -65,7 +65,7 @@
       "label": "E"
     },
     {
-      "function": "ecoscape:overworld/depth",
+      "function": "ecoscape:overworld/biome_depth",
       "label": "D"
     },
     {
@@ -111,7 +111,7 @@
   "noise_router": {
     "chunk_surface_level": "ecoscape:overworld/chunk_surface_level",
     "continents": "ecoscape:overworld/continents",
-    "depth": "ecoscape:overworld/depth",
+    "depth": "ecoscape:overworld/biome_depth",
     "erosion": "ecoscape:overworld/erosion",
     "final_density": "ecoscape:overworld/final_density",
     "ridges": "ecoscape:overworld/ridges",

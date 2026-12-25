@@ -68,6 +68,12 @@ public final class RockDetailFeature implements Feature {
 		return RockDetail.decorate(level, minX, minZ, minX + 15, minZ + 15, seaLevel, heightmap, source, random);
 	}
 
+	/** The relief's coast in an Ecoscape relief world, else {@code null}. */
+	public static ReliefCoast reliefCoast(WorldGenLevel level, ChunkGenerator chunkGenerator) {
+		Cached world = world(level, chunkGenerator);
+		return world == null || world.field() == null ? null : ContinentMapFunction.reliefCoastOf(world.continents());
+	}
+
 	/** The world's continent field and map sampler ({@code null} field: not an Ecoscape world). */
 	private static Cached world(WorldGenLevel level, ChunkGenerator chunkGenerator) {
 		if (!(chunkGenerator instanceof NoiseBasedChunkGenerator generator)) {

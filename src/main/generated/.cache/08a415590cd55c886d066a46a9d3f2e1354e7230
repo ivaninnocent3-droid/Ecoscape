@@ -1,5 +1,6 @@
 // 26.3	-999999999-01-01T00:00:00	Ecoscape/Ecoscape World Generation
-a5628fc6b19b64b7fbe9e0e25d81454ac178070f data/ecoscape/worldgen/density_function/overworld/base_density.json
+79ce1cd2fed0e450c25bd6d393d521d56f7a5056 data/ecoscape/worldgen/density_function/overworld/base_density.json
+8ff3290a3e09f4c4c1013ad57339fc7838aca5b0 data/ecoscape/worldgen/density_function/overworld/biome_depth.json
 3ce6e00226d787e6f486822ab9cd1ea05ec2ca65 data/ecoscape/worldgen/density_function/overworld/chunk_surface_level.json
 ee04e0ae255733b2415c1be05ddeac6faccc20b1 data/ecoscape/worldgen/density_function/overworld/continents.json
 ea149ac13ec667ea6582cf8b2f94db7eb57b76cd data/ecoscape/worldgen/density_function/overworld/depth.json
@@ -15,7 +16,9 @@ ac24b1c23ef29b24894b6664a43329d17de6d98b data/ecoscape/worldgen/density_function
 46808b12151e5b91404c5ef20fad92abe364bd5b data/ecoscape/worldgen/density_function/overworld/sloped_cheese.json
 6a6e43683266b183314c7eb5474ea267ee73f678 data/ecoscape/worldgen/feature/river_water.json
 5e054445d0d2b0e663b67fc795c4b5b995087a9e data/ecoscape/worldgen/feature/rock_detail.json
+e8725e8a05804d1c0bddb66b0fe6ba301c67b5c4 data/ecoscape/worldgen/feature/rock_pools.json
 f505449b364cdea57dfb9dc5da3281a47e5e0ef8 data/ecoscape/worldgen/noise/continent_detail.json
-1bb2569c145e1e2b2ff68207af583f8f766dea19 data/ecoscape/worldgen/noise_settings/overworld.json
+3236acd9f90faec55c1511fef1c9f932fa02809c data/ecoscape/worldgen/noise_settings/overworld.json
 f202c894bb07ead45917d1c0d6175d7e7c72fb7a data/ecoscape/worldgen/placed_feature/river_water.json
 ef85b4161843cbf68e3a94f1ae9150250c42ef35 data/ecoscape/worldgen/placed_feature/rock_detail.json
+af0e769784ac8845770cafd7552fac2747a23a9f data/ecoscape/worldgen/placed_feature/rock_pools.json

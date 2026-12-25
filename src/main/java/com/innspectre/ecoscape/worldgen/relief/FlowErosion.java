@@ -34,6 +34,14 @@ final class FlowErosion {
 	private static final float VALLEY_SPREAD = 2.0F;
 	/** Streams: cells with at least this much land draining through them (200 cells of 140 m ≈ 4 km² real). */
 	static final float STREAM_AREA = 200.0F;
+	/**
+	 * Parallel streams (see {@link #mergeParallel}): side by side always join; up to this many cells apart, a stream
+	 * joins one at least {@link #MERGE_LARGER} times its size with no ground more than {@link #MERGE_RIDGE} blocks
+	 * above both between them (a shared valley floor, not the next valley over).
+	 */
+	private static final int MERGE_REACH = 3;
+	private static final float MERGE_LARGER = 2.0F;
+	private static final float MERGE_RIDGE = 1.5F;
 	/** The least a stream drops per cell, in blocks. */
 	private static final float GRADE_STEP = 0.02F;
 	/** Filled this much above the ground: part of a hollow. */
@@ -460,6 +468,161 @@ final class FlowErosion {
 			}
 		}
 		return new Routing(order, count, receiver, area, filled);
+	}
+
+	/**
+	 * Streams running side by side join: a stream cell next to another stream, or within {@link #MERGE_REACH} cells of
+	 * a much larger one on the same valley floor (not its own course a few cells down, not flowing into it), is sent
+	 * into it when it lies further down the routing order (so no loops), the largest and nearest first. On a flat valley floor the routing otherwise runs two or three streams down
+	 * neighbouring grid rows, 8 blocks apart, for hundreds of blocks without meeting (in-game test 10). Returns a new
+	 * routing with the drainage areas recounted; {@code h} is the map the routing was made from.
+	 */
+	static Routing mergeParallel(Routing routing, float[] h, int nx, int nz) {
+		int n = nx * nz;
+		int[] order = routing.order();
+		int count = routing.count();
+		float[] area = routing.area();
+		int[] receiver = routing.receiver().clone();
+		int[] pos = new int[n];
+		java.util.Arrays.fill(pos, Integer.MAX_VALUE);
+		for (int i = 0; i < count; i++) {
+			pos[order[i]] = i;
+		}
+		for (int i = 0; i < count; i++) {
+			int c = order[i];
+			if (h[c] <= SEA || area[c] < STREAM_AREA || receiver[c] < 0) {
+				continue;
+			}
+			int x = c % nx;
+			int y = c / nx;
+			int best = -1;
+			double bestScore = 0.0;
+			for (int dy = -MERGE_REACH; dy <= MERGE_REACH; dy++) {
+				for (int dx = -MERGE_REACH; dx <= MERGE_REACH; dx++) {
+					double dist = Math.hypot(dx, dy);
+					if (dist < 0.5 || dist > MERGE_REACH + 0.5) {
+						continue;
+					}
+					int m = Grids.wrap(y + dy, nz) * nx + Grids.wrap(x + dx, nx);
+					boolean adjacent = Math.abs(dx) <= 1 && Math.abs(dy) <= 1;
+					if (h[m] <= SEA || area[m] < STREAM_AREA || pos[m] >= pos[c] || receiver[m] == c
+							|| !adjacent && area[m] < MERGE_LARGER * area[c]
+							|| routing.filled()[m] > routing.filled()[c] + 0.5F
+							|| downstreamWithin(receiver, c, m, MERGE_REACH + 2)
+							|| !adjacent && ridgeBetween(h, nx, nz, x, y, dx, dy)) {
+						continue;
+					}
+					double score = area[m] / dist;
+					if (score > bestScore) {
+						bestScore = score;
+						best = m;
+					}
+				}
+			}
+			if (best >= 0) {
+				receiver[c] = best;
+			}
+		}
+		float[] merged = new float[n];
+		for (int i = count - 1; i >= 0; i--) {
+			int c = order[i];
+			merged[c] += 1.0F;
+			int r = receiver[c];
+			if (r >= 0 && h[r] > SEA) {
+				merged[r] += merged[c];
+			}
+		}
+		return new Routing(order, count, receiver, merged, routing.filled());
+	}
+
+	/**
+	 * The routing with some receivers fixed ({@code pin[c] >= 0}: land cell {@code c} flows into {@code pin[c]}), its
+	 * order rebuilt (receivers first) and areas recounted. Pinned paths must each end in the sea, so no loop forms.
+	 */
+	static Routing pin(Routing routing, int[] pin, float[] h, int nx, int nz) {
+		int n = h.length;
+		int[] receiver = routing.receiver().clone();
+		boolean any = false;
+		for (int c = 0; c < n; c++) {
+			if (pin[c] >= 0 && h[c] > SEA && receiver[c] != pin[c]) {
+				receiver[c] = pin[c];
+				any = true;
+			}
+		}
+		if (!any) {
+			return routing;
+		}
+		// Donors per cell (counting sort), then breadth first from the outlets.
+		int[] start = new int[n + 1];
+		for (int c = 0; c < n; c++) {
+			if (h[c] > SEA && receiver[c] >= 0 && h[receiver[c]] > SEA) {
+				start[receiver[c] + 1]++;
+			}
+		}
+		for (int c = 0; c < n; c++) {
+			start[c + 1] += start[c];
+		}
+		int[] donors = new int[start[n]];
+		int[] fill = start.clone();
+		for (int c = 0; c < n; c++) {
+			if (h[c] > SEA && receiver[c] >= 0 && h[receiver[c]] > SEA) {
+				donors[fill[receiver[c]]++] = c;
+			}
+		}
+		int[] order = new int[n];
+		int count = 0;
+		for (int c = 0; c < n; c++) {
+			if (h[c] > SEA && (receiver[c] < 0 || h[receiver[c]] <= SEA)) {
+				order[count++] = c;
+			}
+		}
+		for (int i = 0; i < count; i++) {
+			int c = order[i];
+			for (int k = start[c]; k < start[c + 1]; k++) {
+				order[count++] = donors[k];
+			}
+		}
+		if (count != routing.count()) {
+			// A loop (shouldn't happen): keep the unpinned routing.
+			return routing;
+		}
+		float[] area = new float[n];
+		for (int i = count - 1; i >= 0; i--) {
+			int c = order[i];
+			area[c] += 1.0F;
+			int r = receiver[c];
+			if (r >= 0 && h[r] > SEA) {
+				area[r] += area[c];
+			}
+		}
+		return new Routing(order, count, receiver, area, routing.filled());
+	}
+
+	/** Whether ground between cell {@code (x, y)} and the cell {@code (dx, dy)} away rises above both ends. */
+	private static boolean ridgeBetween(float[] h, int nx, int nz, int x, int y, int dx, int dy) {
+		float top = Math.max(h[Grids.wrap(y, nz) * nx + Grids.wrap(x, nx)],
+				h[Grids.wrap(y + dy, nz) * nx + Grids.wrap(x + dx, nx)]) + MERGE_RIDGE;
+		int steps = Math.max(Math.abs(dx), Math.abs(dy));
+		for (int s = 1; s < steps; s++) {
+			int cx = x + Math.round((float) dx * s / steps);
+			int cy = y + Math.round((float) dy * s / steps);
+			if (h[Grids.wrap(cy, nz) * nx + Grids.wrap(cx, nx)] > top) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Whether {@code target} is on {@code from}'s course within {@code steps} cells down. */
+	private static boolean downstreamWithin(int[] receiver, int from, int target, int steps) {
+		int k = from;
+		for (int s = 0; s < steps && k >= 0; s++) {
+			k = receiver[k];
+			if (k == target) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Binary min-heap of cell indices keyed by {@code key[cell]}, ties by index (deterministic). */

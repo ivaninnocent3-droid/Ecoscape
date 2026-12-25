@@ -56,7 +56,7 @@ public final class RiverNetwork {
 	 */
 	private static final double MOUTH_END = -2.5;
 	/** Half-width cap (blocks), so a channel and its bank stay within the lookup's reach. */
-	private static final float MAX_HALF = 20.0F;
+	static final float MAX_HALF = 20.0F;
 	/** Width noise: cell (blocks) and strength (±). */
 	private static final double WIDTH_NOISE_SCALE = 90.0;
 	private static final double WIDTH_NOISE = 0.25;
@@ -68,6 +68,20 @@ public final class RiverNetwork {
 	private static final int SEARCH = 2;
 	/** Meanders: noise cell (blocks) and how far the course swings (blocks, before the flatness factor). */
 	private static final double MEANDER_SCALE = 56.0;
+	/**
+	 * A small wiggle every course swings by, even on steep ground (blocks, noise cell in blocks): on an even slope
+	 * the routing runs straight along a grid row or diagonal, which no stream does.
+	 */
+	private static final double WIGGLE = 2.5;
+	private static final double WIGGLE_SCALE = 28.0;
+	/**
+	 * Where side streams join: this far along the main river's next segment (0 … 1), the largest first and the
+	 * others further down, so they meet it angled downstream and two from opposite banks don't meet at one point
+	 * (which looks like one stream crossing the other).
+	 */
+	private static final float[] JOIN_AT = {0.45F, 0.9F};
+	/** Over this share of a segment the main river widens after a side stream joins. */
+	private static final float JOIN_WIDEN = 0.2F;
 	/** Slope (blocks per block) above which ground counts as steep: no floodplain, no meanders. */
 	private static final double STEEP = 0.25;
 	/** Course smoothing: cells along the river each way; course points every this many blocks. */
@@ -107,7 +121,7 @@ public final class RiverNetwork {
 	private final int lakeCount;
 	/** River cells whose water would rise downstream (should be none; see the tests). */
 	final int risingSteps;
-	/** Cells with a river (land, enough drainage, not a lake). */
+	/** Cells with a river (land, enough drainage; lake cells on the flow path too, where the lake has no water). */
 	final boolean[] riverCells;
 
 	/** What one block column holds. Reused per thread; read it before the next lookup. */
@@ -154,7 +168,7 @@ public final class RiverNetwork {
 
 	private static final ThreadLocal<Column> COLUMN = ThreadLocal.withInitial(Column::new);
 
-	RiverNetwork(ReliefMap map, float[] e, int nx, int nz, WorldPeriod period, long seed) {
+	RiverNetwork(ReliefMap map, float[] e, int[] pin, int nx, int nz, WorldPeriod period, long seed) {
 		this.map = map;
 		this.periodX = period.x();
 		this.periodZ = period.z();
@@ -164,7 +178,8 @@ public final class RiverNetwork {
 		this.cellZ = (double) periodZ / nz;
 		int n = nx * nz;
 
-		FlowErosion.Routing routing = FlowErosion.route(e, nx, nz);
+		FlowErosion.Routing routing = FlowErosion.pin(
+				FlowErosion.mergeParallel(FlowErosion.route(e, nx, nz), e, nx, nz), pin, e, nx, nz);
 		FlowErosion.Lakes lakes = FlowErosion.lakes(e, routing, nx, nz);
 		this.lakeId = lakes.id();
 		this.lakeCount = lakes.count();
@@ -179,7 +194,10 @@ public final class RiverNetwork {
 		this.riverCells = river;
 		float[] width = new float[n];
 		for (int c = 0; c < n; c++) {
-			river[c] = e[c] > FlowErosion.SEA && area[c] >= FlowErosion.STREAM_AREA && lakeId[c] < 0;
+			// Lake cells on the flow path count too (their water is the lake's): under the lake the lake's column wins,
+			// but where the ground stands above its water (a sill, or a narrow arm: diagonal cells just under the
+			// level with higher ground between) the channel carries the outflow on (in-game test 12: a 35-block gap).
+			river[c] = e[c] > FlowErosion.SEA && area[c] >= FlowErosion.STREAM_AREA;
 			if (river[c]) {
 				double widthM = 2.5 * Math.sqrt(area[c] * KM2_PER_CELL);
 				width[c] = (float) Math.clamp(widthM / M_PER_BLOCK * WIDTH_EXAGGERATION, 1.0, MAX_WIDTH);
@@ -189,13 +207,14 @@ public final class RiverNetwork {
 		// Water levels (blocks above sea): 1 below the ground, never rising downstream (upstream first) ...
 		float[] level = new float[n];
 		for (int c = 0; c < n; c++) {
-			level[c] = river[c] ? Math.max(0.0F, e[c] - 1.0F) : 0.0F;
+			// Lake cells: the lake's water, fixed (a deep cell's ground would put it below the lake).
+			level[c] = !river[c] ? 0.0F : lakeId[c] >= 0 ? lakeWater[lakeId[c]] : Math.max(0.0F, e[c] - 1.0F);
 		}
 		int[] order = routing.order();
 		for (int i = routing.count() - 1; i >= 0; i--) {
 			int c = order[i];
 			int r = receiver[c];
-			if (r < 0 || !river[r]) {
+			if (r < 0 || !river[r] || lakeId[r] >= 0) {
 				continue;
 			}
 			float from = river[c] ? level[c] : lakeId[c] >= 0 ? lakeWater[lakeId[c]] : Float.NaN;
@@ -251,6 +270,18 @@ public final class RiverNetwork {
 			}
 		}
 
+		// The wet lake cell (largest flow) each river cell without a river upstream drains, if any: its channel starts
+		// in the lake, so it meets the lake water instead of starting half a cell away from it.
+		int[] lakeUp = new int[n];
+		Arrays.fill(lakeUp, -1);
+		for (int c = 0; c < n; c++) {
+			int r = receiver[c];
+			if (!river[c] && lakeId[c] >= 0 && r >= 0 && river[r] && mainUp[r] < 0
+					&& (lakeUp[r] < 0 || area[c] > area[lakeUp[r]])) {
+				lakeUp[r] = c;
+			}
+		}
+
 		// Steepness per cell (0 flat … 1 steep), from the map's gradient.
 		float[] steep = new float[n];
 		for (int y = 0; y < nz; y++) {
@@ -303,6 +334,7 @@ public final class RiverNetwork {
 		// wider rivers. The points move rather than the curve's samples, so a tributary's curve ends on the main
 		// river's swung course instead of beside it.
 		PeriodicGradientNoise meander = new PeriodicGradientNoise(seed + 71, MEANDER_SCALE, period);
+		PeriodicGradientNoise wiggle = new PeriodicGradientNoise(seed + 79, WIGGLE_SCALE, period);
 		float[] swungX = new float[n];
 		float[] swungZ = new float[n];
 		for (int c = 0; c < n; c++) {
@@ -322,13 +354,39 @@ public final class RiverNetwork {
 			if (len > 1.0e-6) {
 				float flat = 1.0F - steep[c];
 				double swing = (3.0 + 0.8 * width[c]) * flat * flat
-						* meander.sample((int) Math.floor(pathX[c]), (int) Math.floor(pathZ[c]));
+						* meander.sample((int) Math.floor(pathX[c]), (int) Math.floor(pathZ[c]))
+						+ WIGGLE * Math.clamp(1.8 * wiggle.sample((int) Math.floor(pathX[c]), (int) Math.floor(pathZ[c])), -1.0, 1.0);
 				swungX[c] = wrap(pathX[c] - tz / len * swing, periodX);
 				swungZ[c] = wrap(pathZ[c] + tx / len * swing, periodZ);
 			}
 		}
 		pathX = swungX;
 		pathZ = swungZ;
+
+		// Side streams (a river cell flowing into a river cell that isn't its main branch): where along the main river's
+		// next segment each joins (joinAt), and the first join on each main segment (where it widens).
+		float[] joinAt = new float[n];
+		float[] widenAt = new float[n];
+		Arrays.fill(joinAt, Float.NaN);
+		Arrays.fill(widenAt, Float.NaN);
+		{
+			java.util.List<Integer> list = new java.util.ArrayList<>();
+			for (int c = 0; c < n; c++) {
+				int r = receiver[c];
+				if (river[c] && r >= 0 && river[r] && mainUp[r] != c && receiver[r] >= 0) {
+					list.add(c);
+				}
+			}
+			// Largest first within each main cell.
+			list.sort((a, b) -> Float.compare(area[b], area[a]));
+			int[] rank = new int[n];
+			for (int c : list) {
+				int r = receiver[c];
+				float t = JOIN_AT[Math.min(rank[r]++, JOIN_AT.length - 1)];
+				joinAt[c] = t;
+				widenAt[r] = Float.isNaN(widenAt[r]) ? t : Math.min(widenAt[r], t);
+			}
+		}
 
 		// Course samples.
 		PeriodicGradientNoise widthNoise = new PeriodicGradientNoise(seed + 73, WIDTH_NOISE_SCALE, period);
@@ -338,45 +396,73 @@ public final class RiverNetwork {
 				continue;
 			}
 			int r = receiver[c];
-			double x1 = pathX[c];
-			double z1 = pathZ[c];
-			double x2 = x1 + wrappedDelta(pointX(r, river, pathX) - x1, periodX);
-			double z2 = z1 + wrappedDelta(pointZ(r, river, pathZ) - z1, periodZ);
-			double x0;
-			double z0;
-			if (mainUp[c] >= 0) {
-				x0 = x1 + wrappedDelta(pathX[mainUp[c]] - x1, periodX);
-				z0 = z1 + wrappedDelta(pathZ[mainUp[c]] - z1, periodZ);
-			} else {
-				x0 = 2 * x1 - x2;
-				z0 = 2 * z1 - z2;
-			}
-			double x3;
-			double z3;
-			if (river[r] && receiver[r] >= 0) {
-				x3 = x2 + wrappedDelta(pointX(receiver[r], river, pathX) - x2, periodX);
-				z3 = z2 + wrappedDelta(pointZ(receiver[r], river, pathZ) - z2, periodZ);
-			} else {
-				x3 = 2 * x2 - x1;
-				z3 = 2 * z2 - z1;
+			double[] ctl = controls(c, receiver, mainUp, river, pathX, pathZ);
+			double x0 = ctl[0], z0 = ctl[1], x1 = ctl[2], z1 = ctl[3], x2 = ctl[4], z2 = ctl[5], x3 = ctl[6], z3 = ctl[7];
+			boolean side = !Float.isNaN(joinAt[c]);
+			if (side) {
+				// End on the main river's course a little way down its next segment, heading the way it flows.
+				double[] main = controls(r, receiver, mainUp, river, pathX, pathZ);
+				double t = joinAt[c];
+				double jx = catmullRom(main[0], main[2], main[4], main[6], t);
+				double jz = catmullRom(main[1], main[3], main[5], main[7], t);
+				double dx = catmullRomSlope(main[0], main[2], main[4], main[6], t);
+				double dz = catmullRomSlope(main[1], main[3], main[5], main[7], t);
+				double dl = Math.max(1.0e-6, Math.hypot(dx, dz));
+				x2 = x1 + wrappedDelta(jx - x1, periodX);
+				z2 = z1 + wrappedDelta(jz - z1, periodZ);
+				double reach = Math.max(cellX, Math.hypot(x2 - x1, z2 - z1));
+				x3 = x2 + dx / dl * reach;
+				z3 = z2 + dz / dl * reach;
 			}
 			// A tributary keeps its own size to the junction (it would otherwise flare to the main river's width over
 			// its last cell); the main branch grows into the next cell's size.
+			// Width: the main inflow's until the first side stream joins this segment, then this cell's (which counts
+			// the side streams' flow), widening over JOIN_WIDEN; without side streams it grows along the segment.
 			boolean continues = river[r] && mainUp[r] == c;
 			boolean mouth = e[r] <= FlowErosion.SEA;
-			float w1 = width[c];
-			float w2 = continues ? width[r] : width[c];
+			float wIn = mainUp[c] >= 0 ? width[mainUp[c]] : width[c];
+			float wOut = width[c];
+			float widen = widenAt[c];
 			float est1 = estuary[c];
 			float est2 = continues ? estuary[r] : mouth && est1 > 0.0F ? 1.0F : est1;
 			int water1 = (int) Math.floor(level[c]);
 			int water2 = river[r] ? (int) Math.floor(level[r]) : water1;
+			if (side && joinAt[c] >= 0.5F && receiver[r] >= 0 && river[receiver[r]]) {
+				// Joins the main river past its segment's midpoint, where its water is the next cell's.
+				water2 = Math.min(water2, (int) Math.floor(level[receiver[r]]));
+			}
 			float flat1 = 1.0F - steep[c];
 			int steps = (int) Math.ceil(Math.hypot(x2 - x1, z2 - z1) / SAMPLE_SPACING);
-			for (int s = 0; s < steps; s++) {
-				double t = (double) s / steps;
-				double px = catmullRom(x0, x1, x2, x3, t);
-				double pz = catmullRom(z0, z1, z2, z3, t);
-				float w = (float) (w1 + (w2 - w1) * t);
+			// Out of a lake: a straight lead-in from the lake cell's centre to this cell's course point.
+			int lead = 0;
+			double lx = x1;
+			double lz = z1;
+			if (!side && lakeUp[c] >= 0) {
+				lx = x1 + wrappedDelta(centreX(lakeUp[c]) - x1, periodX);
+				lz = z1 + wrappedDelta(centreZ(lakeUp[c]) - z1, periodZ);
+				lead = (int) Math.ceil(Math.hypot(x1 - lx, z1 - lz) / SAMPLE_SPACING);
+			}
+			for (int s = -lead; s < steps; s++) {
+				double t = s < 0 ? 0.0 : (double) s / steps;
+				double px;
+				double pz;
+				if (s < 0) {
+					double u = (double) (s + lead) / lead;
+					px = lx + (x1 - lx) * u;
+					pz = lz + (z1 - lz) * u;
+				} else {
+					px = catmullRom(x0, x1, x2, x3, t);
+					pz = catmullRom(z0, z1, z2, z3, t);
+				}
+				float w;
+				if (side) {
+					w = wOut;
+				} else if (Float.isNaN(widen)) {
+					w = (float) (wIn + (wOut - wIn) * t);
+				} else {
+					double grow = Math.clamp((t - widen) / JOIN_WIDEN, 0.0, 1.0);
+					w = (float) (wIn + (wOut - wIn) * grow);
+				}
 				int water = t < 0.5 ? water1 : water2;
 				float sx0 = wrap(px, periodX);
 				float sz0 = wrap(pz, periodZ);
@@ -567,6 +653,38 @@ public final class RiverNetwork {
 		int bx = Math.min(bucketsX - 1, (int) (x / BUCKET));
 		int bz = Math.min(bucketsZ - 1, (int) (z / BUCKET));
 		return bz * bucketsX + bx;
+	}
+
+	/**
+	 * Catmull-Rom control points of a river cell's segment to its receiver ({@code x0, z0, x1, z1, x2, z2, x3, z3}),
+	 * unwrapped around the cell's own point: the main upstream branch before it (or a mirror), the receiver's point,
+	 * and the point after that (or a mirror).
+	 */
+	private double[] controls(int c, int[] receiver, int[] mainUp, boolean[] river, float[] pathX, float[] pathZ) {
+		int r = receiver[c];
+		double x1 = pathX[c];
+		double z1 = pathZ[c];
+		double x2 = x1 + wrappedDelta(pointX(r, river, pathX) - x1, periodX);
+		double z2 = z1 + wrappedDelta(pointZ(r, river, pathZ) - z1, periodZ);
+		double x0;
+		double z0;
+		if (mainUp[c] >= 0) {
+			x0 = x1 + wrappedDelta(pathX[mainUp[c]] - x1, periodX);
+			z0 = z1 + wrappedDelta(pathZ[mainUp[c]] - z1, periodZ);
+		} else {
+			x0 = 2 * x1 - x2;
+			z0 = 2 * z1 - z2;
+		}
+		double x3;
+		double z3;
+		if (river[r] && receiver[r] >= 0) {
+			x3 = x2 + wrappedDelta(pointX(receiver[r], river, pathX) - x2, periodX);
+			z3 = z2 + wrappedDelta(pointZ(receiver[r], river, pathZ) - z2, periodZ);
+		} else {
+			x3 = 2 * x2 - x1;
+			z3 = 2 * z2 - z1;
+		}
+		return new double[] {x0, z0, x1, z1, x2, z2, x3, z3};
 	}
 
 	/** A cell's course point: smoothed for river cells, the centre otherwise (lakes, sea). */

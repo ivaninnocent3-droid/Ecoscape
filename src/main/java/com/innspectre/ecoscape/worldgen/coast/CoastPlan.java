@@ -45,6 +45,12 @@ public final class CoastPlan {
 	private static final double SHORE_FADE = 15.0;
 	/** Sea floor drop per block out from the waterline. */
 	private static final double SHORE_SLOPE = 0.14;
+	/**
+	 * Relief shores: under water the profile is at most this far above the relief map's own floor, so it smooths
+	 * a gentle shore but never fills a deep channel (a narrow bay or river mouth is never far from a shore, so the
+	 * shelf alone would fill it to just under sea level).
+	 */
+	private static final double SHELF_OVER_RELIEF = 1.5;
 	/** The back of the beach is this many blocks above sea level. */
 	private static final double BEACH_RISE = 3.5;
 	/** Ground behind the beach is cut back to this slope (blocks up per block in), steepening further in. */
@@ -385,6 +391,9 @@ public final class CoastPlan {
 		double surface;
 		if (d <= beachWidth) {
 			surface = beachSurface();
+			if (d < 0.0) {
+				surface = Math.min(surface, shore.natural() + SHELF_OVER_RELIEF);
+			}
 		} else {
 			surface = backSurface();
 			if (Double.isNaN(surface)) {
@@ -438,7 +447,8 @@ public final class CoastPlan {
 			}
 			// A beach or rock platform at the foot: the shore profile out to sea, rising to the face.
 			double footRise = FOOT_RISE + (ROCK_RISE - FOOT_RISE) * shore.rockShare();
-			double surface = d < 0.0 ? seaLevel + SHORE_SLOPE * d
+			double surface = d < 0.0
+					? Math.min(seaLevel + SHORE_SLOPE * d, shore.natural() + SHELF_OVER_RELIEF)
 					: seaLevel + footRise * Math.min(1.0, d / Math.max(foot, 1.0));
 			if (y >= surface) {
 				return Math.min(base, OPEN);
